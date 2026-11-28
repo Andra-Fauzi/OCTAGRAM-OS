@@ -37,9 +37,17 @@ struct sockaddr_in6 {
 
 #define INADDR_ANY ((in_addr_t)0)
 #define INADDR_LOOPBACK ((in_addr_t)0x0100007f)
+/* Longest textual forms, including the terminating NUL, as in glibc. */
+#define INET_ADDRSTRLEN 16
+#define INET6_ADDRSTRLEN 46
 #define IPPROTO_IP 0
+#define IPPROTO_ICMP 1
+#define IPPROTO_IGMP 2
+#define IPPROTO_IPIP 4
 #define IPPROTO_TCP 6
 #define IPPROTO_UDP 17
+#define IPPROTO_IPV6 41
+#define IPPROTO_RAW 255
 #define IP_TTL 2
 #define IP_ADD_MEMBERSHIP 35
 #define IP_DROP_MEMBERSHIP 36

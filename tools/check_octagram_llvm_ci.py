@@ -50,6 +50,7 @@ TERMINAL_SIZE_PATCH = REPO / "tools" / "patch_terminal_size_octagram.py"
 LIBLOADING_PATCH = REPO / "tools" / "patch_libloading_octagram.py"
 CTRLC_PATCH = REPO / "tools" / "patch_ctrlc_octagram.py"
 NIX_PATCH = REPO / "tools" / "patch_nix_octagram.py"
+OPENSSL_SRC_PATCH = REPO / "tools" / "patch_openssl_src_octagram.py"
 RUSTIX_PATCHER = REPO / "tools" / "patch_rustix_octagram.py"
 RUSTIX_PATCH = REPO / "patches" / "rustix-1.1.6-octagram.patch"
 TERMINAL_SIZE_PATCH = REPO / "tools" / "patch_terminal_size_octagram.py"
@@ -107,6 +108,7 @@ def main() -> int:
     libloading_patch = LIBLOADING_PATCH.read_text(encoding="utf-8")
     ctrlc_patch = CTRLC_PATCH.read_text(encoding="utf-8")
     nix_patch = NIX_PATCH.read_text(encoding="utf-8")
+    openssl_src_patch = OPENSSL_SRC_PATCH.read_text(encoding="utf-8")
     rustix_patcher = RUSTIX_PATCHER.read_text(encoding="utf-8")
     rustix_patch = RUSTIX_PATCH.read_text(encoding="utf-8")
     terminal_size_patch = TERMINAL_SIZE_PATCH.read_text(encoding="utf-8")
@@ -959,6 +961,35 @@ def main() -> int:
         "patch_nix_octagram.py",
         "Rust bootstrap must compile nix empty for the OCTAGRAM host",
     )
+    # Cargo's git2/curl stack vendors OpenSSL through openssl-src, whose target
+    # table has no OCTAGRAM arm: without the mapping the stage-2 cargo tool
+    # cannot even configure the C library.
+    require(
+        bootstrap,
+        'OPENSSL_SRC_VERSION=300.6.1+3.6.3',
+        "Rust bootstrap must pin the openssl-src release the Cargo lockfile selects",
+    )
+    require(
+        bootstrap,
+        'fetch_locked_crate openssl-src "$OPENSSL_SRC_VERSION"',
+        "Rust bootstrap must fetch openssl-src before stage 2",
+    )
+    require(
+        bootstrap,
+        "patch_openssl_src_octagram.py",
+        "Rust bootstrap must teach openssl-src the OCTAGRAM Configure target",
+    )
+    require(
+        openssl_src_patch,
+        'OPENSSL_TARGET = "linux-x86_64"',
+        "openssl-src patcher must select the Linux x86-64 Configure target",
+    )
+    require(
+        openssl_src_patch,
+        'configure.arg("no-afalgeng");',
+        "openssl-src patcher must drop the AF_ALG engine OCTAGRAM cannot use",
+    )
+
     require(
         nix_patch,
         'VERSION = "0.30.1"',

@@ -21,6 +21,12 @@ int gettimeofday(struct timeval *time_value, void *timezone);
 struct timeval;
 int utimes(const char *path, const struct timeval times[2]);
 
+/* glibc's <sys/time.h> also publishes the select() family: portable C code
+ * (OpenSSL's apps, libssh2, ...) calls select() after including only this
+ * header. The include stays at the end so struct timeval is already defined
+ * when <sys/select.h> declares select(). */
+#include <sys/select.h>
+
 
 #ifdef __cplusplus
 }

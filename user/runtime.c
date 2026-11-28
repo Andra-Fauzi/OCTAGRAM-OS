@@ -30,6 +30,7 @@
 #include <unistd.h>
 #include <netinet/in.h>
 #include <netdb.h>
+#include <syslog.h>
 #include <poll.h>
 #include <signal.h>
 #include <sys/select.h>
@@ -42,6 +43,7 @@
 #include <sys/eventfd.h>
 #include <sys/random.h>
 #include <sys/resource.h>
+#include <sys/shm.h>
 #include <sys/capability.h>
 #include <sys/semaphore.h>
 #include <locale.h>
@@ -3157,6 +3159,11 @@ int strncmp(const char *left, const char *right, size_t count)
     return 0;
 }
 
+int strcasecmp(const char *left, const char *right)
+{
+    return strncasecmp(left, right, (size_t)-1);
+}
+
 int strncasecmp(const char *left, const char *right, size_t count)
 {
     for (size_t index = 0; index < count; ++index) {
@@ -3167,6 +3174,158 @@ int strncasecmp(const char *left, const char *right, size_t count)
         }
     }
     return 0;
+}
+
+/* SysV shared memory. The OCTAGRAM kernel has no SysV IPC objects, so every
+ * call reports ENOSYS and the caller falls back to its other code path. */
+int shmget(key_t key, size_t size, int flags)
+{
+    (void)key;
+    (void)size;
+    (void)flags;
+    errno = ENOSYS;
+    return -1;
+}
+
+void *shmat(int shmid, const void *address, int flags)
+{
+    (void)shmid;
+    (void)address;
+    (void)flags;
+    errno = ENOSYS;
+    return (void *)-1;
+}
+
+int shmdt(const void *address)
+{
+    (void)address;
+    errno = ENOSYS;
+    return -1;
+}
+
+int shmctl(int shmid, int command, struct shmid_ds *buffer)
+{
+    (void)shmid;
+    (void)command;
+    (void)buffer;
+    errno = ENOSYS;
+    return -1;
+}
+
+/* /etc/services and /etc/protocols do not exist in OCTAGRAM, so every lookup
+ * reports an empty database. OpenSSL's bio_addr.c and curl fall back to numeric
+ * services when these return NULL. */
+struct servent *getservbyname(const char *name, const char *protocol)
+{
+    (void)name;
+    (void)protocol;
+    return NULL;
+}
+
+struct servent *getservbyport(int port, const char *protocol)
+{
+    (void)port;
+    (void)protocol;
+    return NULL;
+}
+
+struct servent *getservent(void)
+{
+    return NULL;
+}
+
+void setservent(int stay_open)
+{
+    (void)stay_open;
+}
+
+void endservent(void)
+{
+}
+
+struct protoent *getprotobyname(const char *name)
+{
+    (void)name;
+    return NULL;
+}
+
+struct protoent *getprotobynumber(int protocol)
+{
+    (void)protocol;
+    return NULL;
+}
+
+struct protoent *getprotoent(void)
+{
+    return NULL;
+}
+
+void setprotoent(int stay_open)
+{
+    (void)stay_open;
+}
+
+void endprotoent(void)
+{
+}
+
+/* POSIX syslog(): OCTAGRAM has no syslog daemon, so messages go to stderr.
+ * OpenSSL's apps/http_server.c calls openlog()/syslog()/closelog() on demand
+ * and only needs the calls to exist. */
+static const char *syslog_ident;
+
+void openlog(const char *ident, int option, int facility)
+{
+    (void)option;
+    (void)facility;
+    syslog_ident = ident;
+}
+
+void closelog(void)
+{
+    syslog_ident = NULL;
+}
+
+int setlogmask(int mask)
+{
+    (void)mask;
+    return 0;
+}
+
+void syslog(int priority, const char *format, ...)
+{
+    (void)priority;
+    if (format == NULL) {
+        return;
+    }
+    char buffer[512];
+    size_t used = 0;
+    if (syslog_ident != NULL) {
+        used = strlen(syslog_ident);
+        if (used > sizeof(buffer) - 3) {
+            used = sizeof(buffer) - 3;
+        }
+        memcpy(buffer, syslog_ident, used);
+        buffer[used++] = ':';
+        buffer[used++] = ' ';
+    }
+    va_list arguments;
+    va_start(arguments, format);
+    int written = vsnprintf(buffer + used, sizeof(buffer) - used, format,
+                            arguments);
+    va_end(arguments);
+    if (written < 0) {
+        return;
+    }
+    used += (size_t)written;
+    if (used >= sizeof(buffer)) {
+        used = sizeof(buffer) - 1;
+    }
+    if (used == 0 || buffer[used - 1] != '\n') {
+        buffer[used++] = '\n';
+    }
+    ssize_t ignored = write(2, buffer, used);
+    (void)ignored;
 }
 
 int atoi(const char *text)

@@ -37,6 +37,20 @@ static inline int strcasecmp(const char *left, const char *right)
 
 #endif
 """
+CONFIGURE_ANCHOR = "        configure.arg(os);\n"
+# The AF_ALG engine talks to the Linux crypto socket family through
+# <linux/version.h> and AF_ALG sockets, neither of which the OCTAGRAM kernel
+# provides; Linux's default Configure target enables it.
+AFALG_OPTION = 'configure.arg("no-afalgeng");'
+CONFIGURE_BLOCK = (
+    CONFIGURE_ANCHOR
+    + "\n"
+    + "        // OCTAGRAM's kernel has no AF_ALG crypto socket family.\n"
+    + '        if target == "x86_64-unknown-octagram" {\n'
+    + f"            {AFALG_OPTION}\n"
+    + "        }\n"
+)
+
 NEW_TARGET_ENTRY = (
     '            "x86_64-unknown-octagram" => "linux-x86_64",\n'
     + OLD_TARGET_ENTRY
@@ -49,23 +63,32 @@ def patch_source(source: str) -> str:
         line for line in source.splitlines() if '"x86_64-unknown-octagram" =>' in line
     ]
     if existing_octagram_entries:
-        if existing_octagram_entries == ["            " + octagram_entry] and source.count(OLD_TARGET_ENTRY) == 1:
-            return source
-        raise ValueError(
-            "openssl-src already has a different or duplicate OCTAGRAM mapping; "
-            "refusing to overwrite it"
-        )
+        if existing_octagram_entries != ["            " + octagram_entry] or source.count(OLD_TARGET_ENTRY) != 1:
+            raise ValueError(
+                "openssl-src already has a different or duplicate OCTAGRAM mapping; "
+                "refusing to overwrite it"
+            )
+        patched = source
+    else:
+        if source.count(OLD_TARGET_ENTRY) != 1:
+            raise ValueError(
+                "openssl-src target table does not match the pinned 300.6.1+3.6.3 source"
+            )
+        patched = source.replace(OLD_TARGET_ENTRY, NEW_TARGET_ENTRY, 1)
+        if patched.count(octagram_entry) != 1:
+            raise ValueError("failed to install the OCTAGRAM OpenSSL Configure mapping")
+        if patched.count(OLD_TARGET_ENTRY) != 1:
+            raise ValueError(
+                "the original Linux x86_64 Configure mapping was not preserved"
+            )
 
-    if source.count(OLD_TARGET_ENTRY) != 1:
-        raise ValueError(
-            "openssl-src target table does not match the pinned 300.6.1+3.6.3 source"
-        )
-
-    patched = source.replace(OLD_TARGET_ENTRY, NEW_TARGET_ENTRY, 1)
-    if patched.count('"x86_64-unknown-octagram" => "linux-x86_64"') != 1:
-        raise ValueError("failed to install the OCTAGRAM OpenSSL Configure mapping")
-    if patched.count(OLD_TARGET_ENTRY) != 1:
-        raise ValueError("the original Linux x86_64 Configure mapping was not preserved")
+    if AFALG_OPTION not in patched:
+        if patched.count(CONFIGURE_ANCHOR) != 1:
+            raise ValueError(
+                "openssl-src no longer configures through a single "
+                "`configure.arg(os)` call"
+            )
+        patched = patched.replace(CONFIGURE_ANCHOR, CONFIGURE_BLOCK, 1)
     return patched
 
 
@@ -130,12 +153,16 @@ def main() -> int:
             '            "x86_64-unknown-freebsd" => "BSD-x86_64",\n'
             + OLD_TARGET_ENTRY
             + '\n            "x86_64-unknown-linux-musl" => "linux-x86_64",\n'
+            + "        };\n\n"
+            + CONFIGURE_ANCHOR
         )
         patched = patch_source(sample)
         if patch_source(patched) != patched:
             raise SystemExit("openssl-src patch is not idempotent")
         if patched.count('"x86_64-unknown-octagram" => "linux-x86_64"') != 1:
             raise SystemExit("openssl-src self-test did not add the OCTAGRAM mapping")
+        if AFALG_OPTION not in patched:
+            raise SystemExit("openssl-src self-test did not drop the AF_ALG engine")
         if "strncasecmp(left, right, (size_t)-1)" not in OPENSSL_STRINGS_SHIM:
             raise SystemExit("OpenSSL strings.h shim is missing the OCTAGRAM strncasecmp adapter")
         print("RUST-OPENSSL-SRC-OCTAGRAM-PATCH-SELF-TEST-PASS")

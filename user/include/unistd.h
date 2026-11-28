@@ -6,6 +6,32 @@ extern "C" {
 #endif
 
 /* Advertise the POSIX interfaces declared by this header. */
+/* POSIX option macros: portable C code (libgit2's thread model selection,
+ * curl, OpenSSL) branches on these instead of the OCTAGRAM specific target
+ * name. The guest implements POSIX threads, semaphores and timers, so the
+ * corresponding options are advertised. */
+#ifndef _POSIX_THREADS
+#define _POSIX_THREADS 200809L
+#endif
+#ifndef _POSIX_THREAD_SAFE_FUNCTIONS
+#define _POSIX_THREAD_SAFE_FUNCTIONS 200809L
+#endif
+#ifndef _POSIX_REENTRANT_FUNCTIONS
+#define _POSIX_REENTRANT_FUNCTIONS _POSIX_THREAD_SAFE_FUNCTIONS
+#endif
+#ifndef _POSIX_SEMAPHORES
+#define _POSIX_SEMAPHORES 200809L
+#endif
+#ifndef _POSIX_TIMERS
+#define _POSIX_TIMERS 200809L
+#endif
+#ifndef _POSIX_MONOTONIC_CLOCK
+#define _POSIX_MONOTONIC_CLOCK 200809L
+#endif
+#ifndef _POSIX_CLOCK_SELECTION
+#define _POSIX_CLOCK_SELECTION (-1)
+#endif
+
 #ifndef _POSIX_VERSION
 #define _POSIX_VERSION 200809L
 #endif

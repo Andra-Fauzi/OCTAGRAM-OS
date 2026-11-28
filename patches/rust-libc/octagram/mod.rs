@@ -475,10 +475,15 @@ pub const EALREADY: c_int = 114;
 pub const EINPROGRESS: c_int = 115;
 pub const MSG_PEEK: c_int = 0x02;
 pub const POLLIN: c_short = 0x0001;
+pub const POLLPRI: c_short = 0x0002;
 pub const POLLOUT: c_short = 0x0004;
 pub const POLLERR: c_short = 0x0008;
 pub const POLLHUP: c_short = 0x0010;
 pub const POLLNVAL: c_short = 0x0020;
+pub const POLLRDNORM: c_short = 0x0040;
+pub const POLLRDBAND: c_short = 0x0080;
+pub const POLLWRNORM: c_short = 0x0100;
+pub const POLLWRBAND: c_short = 0x0200;
 pub const SO_LINGER: c_int = 13;
 // Linux-compatible socket option numbers. Several are reserved by OCTAGRAM
 // and may return ENOPROTOOPT until their kernel handlers are implemented.
@@ -491,6 +496,12 @@ pub const AF_UNSPEC: c_int = 0;
 pub const AF_UNIX: c_int = 1;
 pub const AF_INET: c_int = 2;
 pub const AF_INET6: c_int = 10;
+// <sys/socket.h> publishes the protocol-family spellings too.
+pub const PF_UNSPEC: c_int = AF_UNSPEC;
+pub const PF_UNIX: c_int = AF_UNIX;
+pub const PF_LOCAL: c_int = AF_UNIX;
+pub const PF_INET: c_int = AF_INET;
+pub const PF_INET6: c_int = AF_INET6;
 pub const SOCK_STREAM: c_int = 1;
 pub const SOCK_DGRAM: c_int = 2;
 pub const SOCK_RAW: c_int = 3;

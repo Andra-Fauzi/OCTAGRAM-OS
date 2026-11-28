@@ -981,7 +981,7 @@ def main() -> int:
     )
     require(
         openssl_src_patch,
-        'OPENSSL_TARGET = "linux-x86_64"',
+        '"x86_64-unknown-octagram" => "linux-x86_64"',
         "openssl-src patcher must select the Linux x86-64 Configure target",
     )
     require(

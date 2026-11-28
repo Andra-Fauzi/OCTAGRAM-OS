@@ -474,6 +474,16 @@ pub const EPFNOSUPPORT: c_int = 96;
 pub const EALREADY: c_int = 114;
 pub const EINPROGRESS: c_int = 115;
 pub const MSG_PEEK: c_int = 0x02;
+// <termios.h>: the guest implements these through ioctl(TCGETS/TCSETS).
+pub const TCSANOW: c_int = 0;
+pub const TCSADRAIN: c_int = 1;
+pub const TCSAFLUSH: c_int = 2;
+pub const TCGETS: c_ulong = 0x5401;
+pub const TCSETS: c_ulong = 0x5402;
+pub const TCSETSW: c_ulong = 0x5403;
+pub const TCSETSF: c_ulong = 0x5404;
+pub const ECHO: c_int = 0x0008;
+pub const ECHONL: c_int = 0x0040;
 pub const POLLIN: c_short = 0x0001;
 pub const POLLPRI: c_short = 0x0002;
 pub const POLLOUT: c_short = 0x0004;
@@ -647,6 +657,12 @@ extern "C" {
                     new_path: *const c_char) -> c_int;
     pub fn flock(fd: c_int, operation: c_int) -> c_int;
     pub fn ioctl(fd: c_int, request: c_ulong, ...) -> c_int;
+    pub fn tcgetattr(fd: c_int, termios_state: *mut termios) -> c_int;
+    pub fn tcsetattr(
+        fd: c_int,
+        action: c_int,
+        termios_state: *const termios,
+    ) -> c_int;
     pub fn opendir(path: *const c_char) -> *mut crate::DIR;
     pub fn fdopendir(fd: c_int) -> *mut crate::DIR;
     pub fn closedir(directory: *mut crate::DIR) -> c_int;

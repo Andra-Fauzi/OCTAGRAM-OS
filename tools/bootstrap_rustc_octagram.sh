@@ -78,6 +78,9 @@ CTRLC_VERSION=3.5.1
 NIX_VERSION=0.30.1
 # Exact openssl-src selected by the pinned Cargo submodule Cargo.lock.
 OPENSSL_SRC_VERSION=300.6.1+3.6.3
+# src/tools/cargo/Cargo.lock. gix-prompt reaches Cargo through gix and needs an
+# OCTAGRAM terminal backend before the cargo tool can build.
+GIX_PROMPT_VERSION=0.19.1
 HOST=x86_64-unknown-octagram
 TARGET=x86_64-unknown-none
 
@@ -739,6 +742,7 @@ fetch_locked_crate libloading "$LIBLOADING_VERSION"
 fetch_locked_crate ctrlc "$CTRLC_VERSION"
 fetch_locked_crate nix "$NIX_VERSION"
 fetch_locked_crate openssl-src "$OPENSSL_SRC_VERSION"
+fetch_locked_crate gix-prompt "$GIX_PROMPT_VERSION"
 
 registry_patch_count=0
 for libc_version in "$LIBC_VERSION" "$LIBC_CARGO_VERSION"; do
@@ -782,6 +786,10 @@ python3 "$repo_root/tools/patch_ctrlc_octagram.py" \
 python3 "$repo_root/tools/patch_nix_octagram.py" \
     --registry-root "$cargo_home/registry/src"
 python3 "$repo_root/tools/patch_openssl_src_octagram.py" \
+    --registry-root "$cargo_home/registry/src"
+# gix-prompt imports rustix::termios, which rustix keeps Linux-only. The
+# patcher swaps in a backend that calls the guest libc directly.
+python3 "$repo_root/tools/patch_gix_prompt_octagram.py" \
     --registry-root "$cargo_home/registry/src"
 
 

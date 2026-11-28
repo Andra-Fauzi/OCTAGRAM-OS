@@ -76,9 +76,7 @@ TERMINAL_SIZE_VERSION=0.4.4
 LIBLOADING_VERSION=0.9.0
 CTRLC_VERSION=3.5.1
 NIX_VERSION=0.30.1
-# src/tools/cargo/Cargo.lock. openssl-src holds the vendored OpenSSL sources
-# that openssl-sys builds for the target, and it has no OCTAGRAM Configure arm
-# until tools/patch_openssl_src_octagram.py adds one.
+# Exact openssl-src selected by the pinned Cargo submodule Cargo.lock.
 OPENSSL_SRC_VERSION=300.6.1+3.6.3
 HOST=x86_64-unknown-octagram
 TARGET=x86_64-unknown-none
@@ -336,7 +334,7 @@ if [ -z "$host_llvm_config" ]; then
     host_llvm_config=${HOST_LLVM_CONFIG:-}
 fi
 if [ -z "$host_llvm_config" ]; then
-    for candidate in llvm-config llvm-config-21; do
+    for candidate in llvm-config llvm-config-22; do
         if command -v "$candidate" >/dev/null 2>&1; then
             host_llvm_config=$(command -v "$candidate")
             break
@@ -462,6 +460,12 @@ if [ ! -x "$linker" ]; then
     echo "bootstrap_rustc_octagram: error: missing linker driver $linker" >&2
     exit 1
 fi
+rust_linker=$repo_root/tools/octagram-rust-linker.sh
+if [ ! -f "$rust_linker" ]; then
+    echo "bootstrap_rustc_octagram: error: missing Rust linker adapter $rust_linker" >&2
+    exit 1
+fi
+python3 "$repo_root/tools/patch_rust_llvm_octagram.py" --self-test
 
 # --check stops here: every input has been validated (sysroot, linker, and both
 # llvm-config binaries), so CI can test the preflight without a Rust toolchain
@@ -472,6 +476,109 @@ if [ "$check_only" -eq 1 ]; then
     echo "OCTAGRAM-BOOTSTRAP-PREFLIGHT-PASS"
     exit 0
 fi
+
+# OpenSSL's Unix Configure target and libnghttp2-sys both include
+# <arpa/inet.h>. OCTAGRAM currently exposes the address ABI and inet_* API
+# through <netinet/in.h>, so add a build-only forwarding header to this
+# bootstrap's private sysroot copy. This happens only after the LLVM job has
+# consumed the canonical sysroot artifact: it must not change LLVM's input
+# fingerprint, sysroot source files, or the uploaded sysroot artifact.
+network_header_dir=$sysroot/usr/include/arpa
+network_header=$network_header_dir/inet.h
+mkdir -p "$network_header_dir"
+network_header_tmp=$(mktemp "$network_header_dir/.inet.h.XXXXXX")
+cat > "$network_header_tmp" <<'OCTAGRAM_ARPA_INET_H'
+#ifndef OCTAGRAM_ARPA_INET_H
+#define OCTAGRAM_ARPA_INET_H
+
+#include <netinet/in.h>
+
+#ifndef INET_ADDRSTRLEN
+#define INET_ADDRSTRLEN 16
+#endif
+#ifndef INET6_ADDRSTRLEN
+#define INET6_ADDRSTRLEN 46
+#endif
+#ifndef INADDR_NONE
+#define INADDR_NONE ((in_addr_t)0xffffffffu)
+#endif
+#ifndef INADDR_BROADCAST
+#define INADDR_BROADCAST ((in_addr_t)0xffffffffu)
+#endif
+
+#endif /* OCTAGRAM_ARPA_INET_H */
+OCTAGRAM_ARPA_INET_H
+
+if [ -e "$network_header" ]; then
+    if ! cmp -s "$network_header_tmp" "$network_header"; then
+        rm -f "$network_header_tmp"
+        echo "bootstrap_rustc_octagram: error: refusing to overwrite conflicting $network_header" >&2
+        exit 1
+    fi
+    rm -f "$network_header_tmp"
+else
+    mv "$network_header_tmp" "$network_header"
+fi
+
+# OpenSSL's Unix sockets layer also includes <netinet/tcp.h>. For OCTAGRAM,
+# TCP_NODELAY is part of <netinet/in.h>; provide the conventional include path
+# only in this private Rust/Cargo sysroot copy.
+tcp_header_dir=$sysroot/usr/include/netinet
+tcp_header=$tcp_header_dir/tcp.h
+tcp_header_tmp=$(mktemp "$tcp_header_dir/.tcp.h.XXXXXX")
+cat > "$tcp_header_tmp" <<'OCTAGRAM_NETINET_TCP_H'
+#ifndef OCTAGRAM_NETINET_TCP_H
+#define OCTAGRAM_NETINET_TCP_H
+
+#include <netinet/in.h>
+
+#endif /* OCTAGRAM_NETINET_TCP_H */
+OCTAGRAM_NETINET_TCP_H
+
+if [ -e "$tcp_header" ]; then
+    if ! cmp -s "$tcp_header_tmp" "$tcp_header"; then
+        rm -f "$tcp_header_tmp"
+        echo "bootstrap_rustc_octagram: error: refusing to overwrite conflicting $tcp_header" >&2
+        exit 1
+    fi
+    rm -f "$tcp_header_tmp"
+else
+    mv "$tcp_header_tmp" "$tcp_header"
+fi
+
+# Verify both private networking compatibility headers before spending time
+# in x.py. The address conversion and TCP_NODELAY APIs are implemented by
+# OCTAGRAM libc; these headers only expose the standard include paths.
+if ! "$linker" --sysroot="$sysroot" -x c -fsyntax-only - <<'OCTAGRAM_INET_PROBE'
+#include <arpa/inet.h>
+#include <netinet/tcp.h>
+
+#ifndef TCP_NODELAY
+#error "OCTAGRAM netinet/tcp.h must expose TCP_NODELAY"
+#endif
+
+static void octagram_arpa_inet_probe(void)
+{
+    struct in_addr ipv4 = {0};
+    struct in6_addr ipv6 = {{0}};
+    char text4[INET_ADDRSTRLEN];
+    char text6[INET6_ADDRSTRLEN];
+    int tcp_no_delay = TCP_NODELAY;
+
+    (void)tcp_no_delay;
+    (void)inet_addr("127.0.0.1");
+    (void)inet_ntoa(ipv4);
+    (void)inet_pton(AF_INET, "127.0.0.1", &ipv4);
+    (void)inet_ntop(AF_INET, &ipv4, text4, sizeof(text4));
+    (void)inet_pton(AF_INET6, "::1", &ipv6);
+    (void)inet_ntop(AF_INET6, &ipv6, text6, sizeof(text6));
+}
+OCTAGRAM_INET_PROBE
+then
+    echo "bootstrap_rustc_octagram: error: OCTAGRAM arpa/inet.h/netinet/tcp.h compatibility probe failed" >&2
+    exit 1
+fi
+echo "OCTAGRAM-RUST-NETWORK-HEADERS-PASS"
 
 if [ "$resume" -eq 1 ] && [ ! -d "$rust_checkout/.git" ]; then
     echo "bootstrap_rustc_octagram: error: --resume but no checkout at $rust_checkout" >&2
@@ -497,6 +604,11 @@ if [ "$current" != "$RUST_PIN" ]; then
     git -C "$rust_checkout" fetch --depth 1 origin "$RUST_PIN"
     git -C "$rust_checkout" checkout --detach "$RUST_PIN"
 fi
+
+# Apply the target-specific C++ runtime and LLVM search-path fixes to this
+# pinned Rust checkout. These never modify OCTAGRAM's LLVM source/build/cache.
+echo "patching pinned Rust LLVM linker integration for OCTAGRAM"
+python3 "$repo_root/tools/patch_rust_llvm_octagram.py" "$rust_checkout"
 
 # 1b. Submodules the build reads from ---------------------------------------
 # src/tools/cargo and library/backtrace are submodules, and config.toml keeps
@@ -669,8 +781,6 @@ python3 "$repo_root/tools/patch_ctrlc_octagram.py" \
     --registry-root "$cargo_home/registry/src"
 python3 "$repo_root/tools/patch_nix_octagram.py" \
     --registry-root "$cargo_home/registry/src"
-# Cargo's git2/curl stack builds OpenSSL for the target from openssl-src, which
-# needs an OCTAGRAM Configure arm before `x.py build src/tools/cargo` can start.
 python3 "$repo_root/tools/patch_openssl_src_octagram.py" \
     --registry-root "$cargo_home/registry/src"
 
@@ -690,6 +800,46 @@ fi
 echo "patching pinned Rust library/std PAL for OCTAGRAM"
 OCTAGRAM_RUST_STD_ROOT="$rust_checkout/library/std/src" \
     python3 "$repo_root/tools/patch_rust_std_octagram.py"
+
+# rustc's Linux-like std PAL references __dso_handle when registering
+# thread_local destructors. OCTAGRAM libc implements __cxa_thread_atexit but
+# intentionally does not export a process-global CRT handle, so provide the
+# standard hidden handle only to Rust executable links (not the shared sysroot).
+chmod +x "$rust_linker"
+rust_dso_source=$rust_checkout/build/octagram-dso-handle.c
+rust_dso_object=$rust_checkout/build/octagram-dso-handle.o
+mkdir -p "$rust_checkout/build"
+cat > "$rust_dso_source" <<'EOF'
+__attribute__((visibility("hidden"), weak)) void *__dso_handle = &__dso_handle;
+__attribute__((weak)) void *_Unwind_FindEnclosingFunction(void *pc) { (void)pc; return (void *)0; }
+EOF
+echo "building Rust-only hidden __dso_handle object"
+OCTAGRAM_SYSROOT="$sysroot" "$linker" -c "$rust_dso_source" -o "$rust_dso_object"
+if ! readelf -s --wide "$rust_dso_object" | grep -Eq 'OBJECT +(GLOBAL|WEAK) +HIDDEN +[0-9]+ +__dso_handle'; then
+    echo "bootstrap_rustc_octagram: error: generated __dso_handle is not a hidden global object" >&2
+    readelf -s --wide "$rust_dso_object" >&2 || true
+    exit 1
+fi
+if ! readelf -s --wide "$rust_dso_object" | grep -Eq 'FUNC +WEAK +DEFAULT +[0-9]+ +_Unwind_FindEnclosingFunction'; then
+    echo "bootstrap_rustc_octagram: error: generated _Unwind_FindEnclosingFunction is not a weak function" >&2
+    readelf -s --wide "$rust_dso_object" >&2 || true
+    exit 1
+fi
+export OCTAGRAM_RUST_LINKER_DRIVER="$linker"
+export OCTAGRAM_RUST_DSO_OBJECT="$rust_dso_object"
+
+# rustc_llvm must link the OCTAGRAM libLLVM, not the build runner archive.
+export OCTAGRAM_TARGET_LLVM_CONFIG="$target_llvm_config"
+
+# rustc_llvm compiles LLVM's C++ shims for the target. Force cc-rs to use the
+# OCTAGRAM drivers rather than silently falling back to the Linux host gcc/g++.
+cxx_linker=$repo_root/user/toolchain/bin/x86_64-octagram-g++
+if [ ! -x "$cxx_linker" ]; then
+    echo "bootstrap_rustc_octagram: error: missing OCTAGRAM C++ driver $cxx_linker" >&2
+    exit 1
+fi
+export CC_x86_64_unknown_octagram="$linker"
+export CXX_x86_64_unknown_octagram="$cxx_linker"
 
 # 4. bootstrap config.toml -------------------------------------------------
 config=$rust_checkout/config.toml
@@ -726,6 +876,12 @@ lld = false
 codegen-tests = false
 download-rustc = false
 remap-debuginfo = false
+
+# Cargo's native host build needs TLS, but the build runner's OpenSSL must not
+# leak into the OCTAGRAM ELF. Use the vendored OpenSSL source and a pinned
+# openssl-src mapping to the OCTAGRAM cross compiler instead.
+[build.tool.cargo]
+features = ["vendored-openssl"]
 EOF
     # External LLVM is selected per target triple: the build machine needs it
     # to link stage0 tools, the OCTAGRAM host entry to produce a compiler that
@@ -746,7 +902,7 @@ llvm-config = "$host_llvm_config"
 # the native one is the expected shape); the raw $llvm_config binary cannot be
 # executed here.
 [target.$HOST]
-linker = "$linker"
+linker = "$rust_linker"
 llvm-config = "$target_llvm_config"
 crt-static = true
 

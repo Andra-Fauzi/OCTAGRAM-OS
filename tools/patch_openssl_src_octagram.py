@@ -1,108 +1,171 @@
 #!/usr/bin/env python3
-"""Teach openssl-src that OCTAGRAM speaks the Linux x86-64 ABI.
+"""Teach the locked openssl-src crate to build OpenSSL for OCTAGRAM.
 
-upstream Cargo depends on git2/libgit2-sys/curl, whose openssl-sys feature builds
-OpenSSL from the vendored sources in openssl-src. openssl-src maps Rust target
-triples onto OpenSSL Configure targets and stops with "don't know how to
-configure OpenSSL for x86_64-unknown-octagram" for anything it has no arm for,
-so the stage-2 Cargo tool cannot be built at all.
-
-OCTAGRAM's sysroot is Linux-ABI compatible (same struct layouts, same syscall
-numbers, same headers for anything that is not OCTAGRAM specific), which is
-exactly what openssl-src's `linux-x86_64` target describes. The AF_ALG engine is
-dropped because it needs the Linux crypto socket family, which the OCTAGRAM
-kernel does not implement.
+OpenSSL's Configure target for the OCTAGRAM x86_64 ABI uses the Linux
+x86_64 profile, while the actual compiler, archiver and headers come from
+OCTAGRAM's cross toolchain. The patch also adds an OpenSSL-local strings.h
+shim for its unconditional Unix include; it does not change the OCTAGRAM
+sysroot, use host Linux OpenSSL libraries, or invalidate the LLVM input stamp.
 """
 
 from __future__ import annotations
 
 import argparse
+import os
+import sys
+import tomllib
 from pathlib import Path
 
-TARGET = "x86_64-unknown-octagram"
-OPENSSL_TARGET = "linux-x86_64"
-ANCHOR = f'            "x86_64-unknown-linux-gnu" => "{OPENSSL_TARGET}",\n'
-MAPPING = f'            "{TARGET}" => "{OPENSSL_TARGET}",\n'
-CONFIGURE_ANCHOR = "        configure.arg(os);\n"
-CONFIGURE_BLOCK = (
-    CONFIGURE_ANCHOR
-    + "\n"
-    + "        // OCTAGRAM's kernel has no AF_ALG crypto socket family, so the\n"
-    + "        // engine would only fail at runtime; build it out.\n"
-    + f'        if target == "{TARGET}" {{\n'
-    + '            configure.arg("no-afalgeng");\n'
-    + "        }\n"
+OPENSSL_SRC_VERSION = "300.6.1+3.6.3"
+OLD_TARGET_ENTRY = '            "x86_64-unknown-linux-gnu" => "linux-x86_64",'
+
+# OpenSSL's e_os.h unconditionally includes <strings.h> on Unix. OCTAGRAM's
+# toolchain sysroot currently exposes strncasecmp through string.h but does not
+# ship the separate POSIX strings.h header. Keep this shim inside the vendored
+# OpenSSL source tree so the sysroot and LLVM build inputs remain untouched.
+OPENSSL_STRINGS_SHIM = """#ifndef OCTAGRAM_OPENSSL_STRINGS_H
+#define OCTAGRAM_OPENSSL_STRINGS_H
+
+#include <string.h>
+
+/* OpenSSL does not call the host strcasecmp symbol directly; map the standard
+ * spelling to OCTAGRAM libc's existing strncasecmp implementation. */
+static inline int strcasecmp(const char *left, const char *right)
+{
+    return strncasecmp(left, right, (size_t)-1);
+}
+
+#endif
+"""
+NEW_TARGET_ENTRY = (
+    '            "x86_64-unknown-octagram" => "linux-x86_64",\n'
+    + OLD_TARGET_ENTRY
 )
 
 
-def patch_source(path: Path) -> bool:
-    source = path.read_text(encoding="utf-8")
-    changed = False
-    if MAPPING not in source:
-        if source.count(ANCHOR) != 1:
-            raise SystemExit(
-                f"expected one linux-gnu arm in {path} to anchor the OCTAGRAM "
-                f"mapping, found {source.count(ANCHOR)}"
-            )
-        source = source.replace(ANCHOR, ANCHOR + MAPPING, 1)
-        changed = True
+def patch_source(source: str) -> str:
+    octagram_entry = '"x86_64-unknown-octagram" => "linux-x86_64",'
+    existing_octagram_entries = [
+        line for line in source.splitlines() if '"x86_64-unknown-octagram" =>' in line
+    ]
+    if existing_octagram_entries:
+        if existing_octagram_entries == ["            " + octagram_entry] and source.count(OLD_TARGET_ENTRY) == 1:
+            return source
+        raise ValueError(
+            "openssl-src already has a different or duplicate OCTAGRAM mapping; "
+            "refusing to overwrite it"
+        )
 
-    if 'configure.arg("no-afalgeng");' not in source:
-        if source.count(CONFIGURE_ANCHOR) != 1:
-            raise SystemExit(
-                f"expected one `configure.arg(os)` in {path}, found "
-                f"{source.count(CONFIGURE_ANCHOR)}"
-            )
-        source = source.replace(CONFIGURE_ANCHOR, CONFIGURE_BLOCK, 1)
-        changed = True
+    if source.count(OLD_TARGET_ENTRY) != 1:
+        raise ValueError(
+            "openssl-src target table does not match the pinned 300.6.1+3.6.3 source"
+        )
 
+    patched = source.replace(OLD_TARGET_ENTRY, NEW_TARGET_ENTRY, 1)
+    if patched.count('"x86_64-unknown-octagram" => "linux-x86_64"') != 1:
+        raise ValueError("failed to install the OCTAGRAM OpenSSL Configure mapping")
+    if patched.count(OLD_TARGET_ENTRY) != 1:
+        raise ValueError("the original Linux x86_64 Configure mapping was not preserved")
+    return patched
+
+
+def patch_package(package: Path) -> bool:
+    manifest = package / "Cargo.toml"
+    source_file = package / "src" / "lib.rs"
+    if not manifest.is_file() or not source_file.is_file():
+        raise SystemExit(f"incomplete openssl-src source tree: {package}")
+
+    metadata = tomllib.loads(manifest.read_text(encoding="utf-8"))
+    version = metadata.get("package", {}).get("version")
+    if version != OPENSSL_SRC_VERSION:
+        raise SystemExit(
+            f"unexpected openssl-src version in {manifest}: {version!r}; "
+            f"expected {OPENSSL_SRC_VERSION}"
+        )
+
+    original = source_file.read_text(encoding="utf-8")
+    patched = patch_source(original)
+    changed = patched != original
     if changed:
-        path.write_text(source, encoding="utf-8")
+        source_file.write_text(patched, encoding="utf-8")
+
+    # openssl-src copies this directory to OUT_DIR before invoking Configure,
+    # so the compatibility header remains local to its vendored OpenSSL build
+    # and never leaks into the OCTAGRAM sysroot or the LLVM build fingerprint.
+    openssl_include = package / "openssl" / "include"
+    if not openssl_include.is_dir():
+        raise SystemExit(
+            f"vendored OpenSSL include directory is missing: {openssl_include}"
+        )
+    strings_header = openssl_include / "strings.h"
+    if strings_header.exists():
+        existing_header = strings_header.read_text(encoding="utf-8")
+        if existing_header != OPENSSL_STRINGS_SHIM:
+            raise SystemExit(
+                f"unexpected pre-existing OpenSSL strings.h shim: {strings_header}; "
+                "refusing to overwrite unreviewed source"
+            )
+    else:
+        strings_header.write_text(OPENSSL_STRINGS_SHIM, encoding="utf-8")
+        changed = True
+
+    # Cargo re-extracts a package if its marker is missing or empty. Preserve
+    # these local target adaptations across the build-script invocation.
+    (package / ".cargo-ok").write_text('{"v":1}', encoding="utf-8")
     return changed
 
 
-def verify(package: Path) -> None:
-    source = (package / "src/lib.rs").read_text(encoding="utf-8")
-    if MAPPING not in source:
-        raise SystemExit(f"openssl-src has no {TARGET} mapping: {package}")
-    if 'configure.arg("no-afalgeng");' not in source:
-        raise SystemExit(f"openssl-src still builds the AF_ALG engine: {package}")
-    if source.index(MAPPING) > source.index("don't know how to configure"):
-        raise SystemExit(
-            f"the {TARGET} arm sits after the openssl-src fallback error: {package}"
-        )
-
-
 def main() -> int:
-    parser = argparse.ArgumentParser()
-    parser.add_argument("--registry-root", required=True, type=Path)
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    parser.add_argument(
+        "--registry-root",
+        type=Path,
+        help="Cargo registry src directory (defaults to CARGO_HOME/registry/src)",
+    )
+    parser.add_argument("--self-test", action="store_true")
     args = parser.parse_args()
 
-    packages = sorted(
-        path
-        for path in args.registry_root.glob("*/openssl-src-*")
-        if (path / "src/lib.rs").is_file()
-    )
+    if args.self_test:
+        sample = (
+            '            "x86_64-unknown-freebsd" => "BSD-x86_64",\n'
+            + OLD_TARGET_ENTRY
+            + '\n            "x86_64-unknown-linux-musl" => "linux-x86_64",\n'
+        )
+        patched = patch_source(sample)
+        if patch_source(patched) != patched:
+            raise SystemExit("openssl-src patch is not idempotent")
+        if patched.count('"x86_64-unknown-octagram" => "linux-x86_64"') != 1:
+            raise SystemExit("openssl-src self-test did not add the OCTAGRAM mapping")
+        if "strncasecmp(left, right, (size_t)-1)" not in OPENSSL_STRINGS_SHIM:
+            raise SystemExit("OpenSSL strings.h shim is missing the OCTAGRAM strncasecmp adapter")
+        print("RUST-OPENSSL-SRC-OCTAGRAM-PATCH-SELF-TEST-PASS")
+        return 0
+
+    if args.registry_root is not None:
+        registry_root = args.registry_root.expanduser().resolve()
+    else:
+        cargo_home = Path(os.environ.get("CARGO_HOME", Path.home() / ".cargo"))
+        registry_root = cargo_home / "registry" / "src"
+
+    packages = sorted(registry_root.glob(f"*/openssl-src-{OPENSSL_SRC_VERSION}"))
     if not packages:
         raise SystemExit(
-            "openssl-src is missing from Cargo's registry cache; fetch the Cargo "
-            "submodule dependencies before patching it"
+            f"openssl-src {OPENSSL_SRC_VERSION} was not found below {registry_root}; "
+            "fetch the exact Cargo.lock version before applying the OCTAGRAM patch"
         )
 
-    patched = 0
-    for package in packages:
-        if not (package / ".cargo-ok").is_file():
-            raise SystemExit(f"incomplete openssl-src registry source: {package}")
-        patched += int(patch_source(package / "src/lib.rs"))
-        verify(package)
-
+    changed = sum(int(patch_package(package)) for package in packages)
     print(
-        "RUST-OPENSSL-SRC-OCTAGRAM-PASS: "
-        f"checked {len(packages)} openssl-src source tree(s); patched {patched}; "
-        f"OCTAGRAM configures as {OPENSSL_TARGET} without the AF_ALG engine"
+        "RUST-OPENSSL-SRC-OCTAGRAM-PATCH-PASS: "
+        f"checked {len(packages)} source tree(s), patched {changed}; "
+        "x86_64 OCTAGRAM uses the cross-compiler, OpenSSL's linux-x86_64 Configure profile, and a build-local strings.h adapter"
     )
     return 0
 
 
 if __name__ == "__main__":
-    raise SystemExit(main())
+    try:
+        raise SystemExit(main())
+    except (OSError, ValueError) as exc:
+        print(f"patch_openssl_src_octagram: error: {exc}", file=sys.stderr)
+        raise SystemExit(1)

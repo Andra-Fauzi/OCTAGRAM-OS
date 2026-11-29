@@ -54,6 +54,13 @@ int mlockall(int flags);
 int munlockall(void);
 int posix_madvise(void *address, size_t length, int advice);
 int madvise(void *address, size_t length, int advice);
+/* MREMAP_* flags, matching Linux. The runtime's mremap() only understands
+ * MAYMOVE/FIXED today; DONTUNMAP is accepted and ignored so that ports which
+ * probe for the newer flag still build. */
+#define MREMAP_MAYMOVE 1
+#define MREMAP_FIXED 2
+#define MREMAP_DONTUNMAP 4
+
 void *mremap(void *old_address, size_t old_size, size_t new_size, int flags, ...);
 
 

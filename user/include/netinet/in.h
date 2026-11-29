@@ -100,3 +100,8 @@ const char *inet_ntop(int family, const void *address,
                       char *buffer, unsigned int length);
 
 #endif
+
+/* Test whether an IPv6 address is link-local (fe80::/10). */
+#define IN6_IS_ADDR_LINKLOCAL(a) \
+    (((const unsigned char *)(a)->s6_addr)[0] == 0xfe && \
+     (((const unsigned char *)(a)->s6_addr)[1] & 0xc0) == 0x80)

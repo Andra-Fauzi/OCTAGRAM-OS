@@ -1153,44 +1153,12 @@ s! {
 
 const _: [(); 12] = [(); core::mem::size_of::<ucred>()];
 
-// ---------------------------------------------------------------------------
-// Entry points that the guest libc does not export yet.
-//
-// `__xpg_strerror_r` is the POSIX flavour of `strerror_r` that the gnu target
-// env selects, `waitid` is emulated on top of `waitpid`, and `pthread_kill`
-// reports `ENOSYS` because OCTAGRAM has no per-thread signal delivery.
-
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn __xpg_strerror_r(
-    errnum: c_int,
-    buf: *mut c_char,
-    buflen: size_t,
-) -> c_int {
-    let message = crate::strerror(errnum);
-    if message.is_null() {
-        return crate::EINVAL;
-    }
-    let length = crate::strlen(message);
-    if length >= buflen {
-        if buflen > 0 {
-            core::ptr::copy_nonoverlapping(message, buf, buflen - 1);
-            *buf.add(buflen - 1) = 0;
-        }
-        return crate::ERANGE;
-    }
-    core::ptr::copy_nonoverlapping(message, buf, length + 1);
-    0
-}
-
-/// OCTAGRAM has no `tgkill`; `kill` only addresses a whole process, and
-/// delivering the signal there would run the handler on an arbitrary thread
-/// instead of the one the caller named. Report the missing facility instead:
-/// callers that use this as a best-effort wakeup, such as jobserver's helper
-/// thread cleanup, already ignore the result and keep working.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn pthread_kill(thread: pthread_t, signal: c_int) -> c_int {
-    let _ = (thread, signal);
-    ENOSYS
+// Symbols implemented by the guest C library (user/runtime.c) instead of here,
+// so that they are defined only once even when several libc crate versions
+// (0.2.186 and 0.2.191) are linked into the same binary.
+extern "C" {
+    pub fn __xpg_strerror_r(errnum: c_int, buf: *mut c_char, buflen: size_t) -> c_int;
+    pub fn pthread_kill(thread: crate::pthread_t, signal: c_int) -> c_int;
 }
 
 pub unsafe extern "C" fn waitid(
@@ -1222,4 +1190,18 @@ pub unsafe extern "C" fn waitid(
     (*info).si_code = if exited { CLD_EXITED } else { CLD_KILLED };
     (*info).status_code = if exited { (status >> 8) & 0xff } else { status & 0x7f };
     0
+}
+
+
+// <sys/wait.h> for OCTAGRAM. libc already exposes the shared Unix `rusage`
+// (the Linux x86-64 layout) but gates wait4()/wait3() behind linux_like, so
+// they are declared here against that same type. The guest libc implements
+// them, and getrusage() already comes from unix/mod.rs.
+pub const RUSAGE_SELF: c_int = 0;
+pub const RUSAGE_CHILDREN: c_int = -1;
+pub const RUSAGE_THREAD: c_int = 1;
+
+extern "C" {
+    pub fn wait4(pid: pid_t, status: *mut c_int, options: c_int, usage: *mut crate::rusage) -> pid_t;
+    pub fn wait3(status: *mut c_int, options: c_int, usage: *mut crate::rusage) -> pid_t;
 }

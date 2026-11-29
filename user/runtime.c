@@ -3465,6 +3465,24 @@ int strerror_r(int error, char *buffer, size_t length)
     memcpy(buffer, message, needed);
     return 0;
 }
+/* POSIX/gnu flavour of strerror_r; the Rust libc crate declares this symbol for
+ * targets whose gnu environment selects the XPG variant. The guest already
+ * implements strerror_r(), so this is just a thin forwarder. */
+int __xpg_strerror_r(int errnum, char *buf, size_t buflen)
+{
+    return strerror_r(errnum, buf, buflen);
+}
+
+/* OCTAGRAM has no per-thread signal delivery, so pthread_kill() reports the
+ * missing facility instead of delivering to an arbitrary thread. */
+int pthread_kill(pthread_t thread, int sig)
+{
+    (void)thread;
+    (void)sig;
+    errno = ENOSYS;
+    return ENOSYS;
+}
+
 
 int chroot(const char *path)
 {
@@ -12499,4 +12517,27 @@ int pthread_cond_clockwait(pthread_cond_t *cond, pthread_mutex_t *mutex,
     converted.tv_sec = (time_t)(deadline_ns / 1000000000);
     converted.tv_nsec = (long)(deadline_ns % 1000000000);
     return pthread_cond_timedwait(cond, mutex, &converted);
+}
+
+/* Compiler runtime helper: popcount for 64-bit integers. The guest has no
+ * libgcc/compiler-rt, so provide it here for C code (curl) that lowers
+ * __builtin_popcountll to this symbol. */
+int __popcountdi2(unsigned long x)
+{
+    x = (x & 0x5555555555555555UL) + ((x >> 1) & 0x5555555555555555UL);
+    x = (x & 0x3333333333333333UL) + ((x >> 2) & 0x3333333333333333UL);
+    x = (x & 0x0f0f0f0f0f0f0f0fUL) + ((x >> 4) & 0x0f0f0f0f0f0f0f0fUL);
+    x = (x & 0x00ff00ff00ff00ffUL) + ((x >> 8) & 0x00ff00ff00ff00ffUL);
+    x = (x & 0x0000ffff0000ffffUL) + ((x >> 16) & 0x0000ffff0000ffffUL);
+    x = (x & 0x00000000ffffffffUL) + ((x >> 32) & 0x00000000ffffffffUL);
+    return (int)x;
+}
+
+/* Minimal libunwind stubs for the guest. Rust's std backtrace calls these;
+ * returning NULL just means "no enclosing function found", which degrades
+ * backtraces to addresses only. */
+void *_Unwind_FindEnclosingFunction(void *pc)
+{
+    (void)pc;
+    return 0;
 }

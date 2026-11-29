@@ -14,6 +14,11 @@ typedef struct octagram_FILE FILE;
 typedef long fpos_t;
 
 /* OCTAGRAM streams are unbuffered, so setbuf/setvbuf cannot fail. */
+/* Longest file name a program should try to create, as in glibc. */
+#ifndef FILENAME_MAX
+#define FILENAME_MAX 4096
+#endif
+
 int remove(const char *path);
 #define L_tmpnam 32
 char *tmpnam(char *buffer);

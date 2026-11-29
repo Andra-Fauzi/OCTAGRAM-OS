@@ -1,23 +1,20 @@
 #!/bin/sh
-# Stage the matching x86_64-unknown-none core libraries beside native rustc.
-#
-# The target component is built by the same pinned Rust commit as the OCTAGRAM
-# compiler. Mixing rustc metadata from a different nightly is rejected.
+# Stage libcore for x86_64-unknown-none from the stage-1 compiler built by
+# this exact Rust checkout. The runner's stage0 rustup compiler is a different
+# revision and its .rlib metadata must not be mixed with the shipped rustc.
 set -eu
 
 rust_checkout=
 stage_dir=
 target=x86_64-unknown-none
-rustc_bin=rustc
 
 while [ "$#" -gt 0 ]; do
     case "$1" in
         --rust-checkout) rust_checkout=$2; shift 2 ;;
         --stage-dir) stage_dir=$2; shift 2 ;;
         --target) target=$2; shift 2 ;;
-        --rustc) rustc_bin=$2; shift 2 ;;
         -h|--help)
-            echo "Usage: $0 --rust-checkout DIR --stage-dir DIR [--target TRIPLE] [--rustc PATH]"
+            echo "Usage: $0 --rust-checkout DIR --stage-dir DIR [--target TRIPLE]"
             exit 0
             ;;
         *) echo "stage_rust_none_core: unknown argument '$1'" >&2; exit 2 ;;
@@ -36,25 +33,29 @@ done
     echo "stage_rust_none_core: staged rustlib directory is missing: $stage_dir/lib/rustlib" >&2
     exit 1
 }
-command -v "$rustc_bin" >/dev/null 2>&1 || {
-    echo "stage_rust_none_core: rustc not found: $rustc_bin" >&2
+
+build_host=x86_64-unknown-linux-gnu
+stage1_root="$rust_checkout/build/$build_host/stage1"
+stage1_rustc="$stage1_root/bin/rustc"
+target_libdir="$stage1_root/lib/rustlib/$target/lib"
+
+[ -x "$stage1_rustc" ] || {
+    echo "stage_rust_none_core: stage-1 host compiler is missing: $stage1_rustc" >&2
+    echo "Build it from the pinned checkout with x.py before staging target core." >&2
     exit 1
 }
 
 source_commit=$(git -C "$rust_checkout" rev-parse HEAD)
-compiler_commit=$("$rustc_bin" -vV | sed -n 's/^commit-hash: //p' | head -n 1)
+compiler_commit=$("$stage1_rustc" -vV | sed -n 's/^commit-hash: //p' | head -n 1)
 if [ -z "$compiler_commit" ] || [ "$compiler_commit" != "$source_commit" ]; then
-    echo "stage_rust_none_core: rustc commit does not match the pinned source checkout" >&2
+    echo "stage_rust_none_core: stage-1 compiler does not match the pinned source checkout" >&2
     echo "  source:   $source_commit" >&2
     echo "  compiler: ${compiler_commit:-unknown}" >&2
-    echo "Install the stage0 nightly built from this exact Rust commit; refusing incompatible .rlib metadata." >&2
     exit 1
 fi
 
-target_libdir=$("$rustc_bin" --print target-libdir --target "$target")
 [ -d "$target_libdir" ] || {
-    echo "stage_rust_none_core: target library directory is missing: $target_libdir" >&2
-    echo "Install the rustup target component for $target before bootstrapping." >&2
+    echo "stage_rust_none_core: stage-1 target library directory is missing: $target_libdir" >&2
     exit 1
 }
 set -- "$target_libdir"/libcore-*.rlib
@@ -65,7 +66,7 @@ set -- "$target_libdir"/libcore-*.rlib
 
 destination="$stage_dir/lib/rustlib/$target/lib"
 mkdir -p "$destination"
-cp -a "$target_libdir/." "$destination/"
+cp -a "$target_libdir"/libcore-*.rlib "$destination/"
 set -- "$destination"/libcore-*.rlib
 [ -f "$1" ] || {
     echo "stage_rust_none_core: libcore copy verification failed in $destination" >&2
@@ -73,3 +74,4 @@ set -- "$destination"/libcore-*.rlib
 }
 
 echo "STAGE-RUST-NONE-CORE-PASS: $target $(basename "$1")"
+echo "  stage1 compiler: $stage1_rustc ($compiler_commit)"

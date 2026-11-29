@@ -975,6 +975,25 @@ if [ ! -x "$stage_root/bin/rustc" ]; then
     exit 1
 fi
 
+# Build core for the freestanding target with the same pinned Rust checkout
+# and stage-2 compiler. Do not rely on the runner rustup component: its
+# compiler metadata may not match the compiler shipped to the guest.
+echo "building stage-2 core for $TARGET"
+(
+    cd "$rust_checkout"
+    ./x.py build --stage 2 library/core --target "$TARGET" -j "$jobs"
+)
+core_candidate=$(find "$rust_checkout/build" -type f \
+    -path "*/$TARGET/lib/libcore-*.rlib" -print -quit 2>/dev/null)
+if [ -z "$core_candidate" ]; then
+    echo "bootstrap_rustc_octagram: error: stage-2 core for $TARGET was not produced" >&2
+    find "$rust_checkout/build" -type f -name "libcore-*.rlib" -print | head -30 >&2 || true
+    exit 1
+fi
+mkdir -p "$stage_root/lib/rustlib/$TARGET/lib"
+cp "$core_candidate" "$stage_root/lib/rustlib/$TARGET/lib/"
+echo "staged target core: $core_candidate"
+
 # Staging validates the result: ELF binaries, a host std rlib, and a manifest
 # the installer/packaging steps can audit. It refuses a host toolchain or a
 # compiler without its sysroot instead of letting it reach an image.

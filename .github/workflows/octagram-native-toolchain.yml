@@ -113,6 +113,7 @@ on:
       - "tools/stage_octagram_toolchain.sh"
       - "tools/stage_rust_none_core.sh"
       - "tools/qemu_toolchain_disk_smoke_test.py"
+      - "tools/rust-none-core-smoke.rs"
       - "tools/stage_octagram_sysroot.py"
       - "tools/install-disk.sh"
       - "tools/check_octagram_runtime_probes.sh"
@@ -203,6 +204,7 @@ jobs:
           done
           sh -n tools/octagram-rust-linker.sh
           python3 -m py_compile tools/patch_rust_llvm_octagram.py
+          python3 -m py_compile tools/qemu_toolchain_disk_smoke_test.py
           python3 tools/patch_rust_llvm_octagram.py --self-test
           python3 -m py_compile tools/patch_openssl_src_octagram.py
           python3 tools/patch_openssl_src_octagram.py --self-test
@@ -1163,7 +1165,7 @@ jobs:
             echo "STATUS rustc-cargo=${RUSTC_RESULT}"
           fi
           echo "STATUS disk-image=${DISK_IMAGE_RESULT}"
-          echo "STATUS guest-runtime=QEMU-kernel-entry (disk-image job)"
+          echo "STATUS guest-runtime=QEMU boot + rustc/cargo versions + x86_64-unknown-none core compile"
           if [ "${PREFLIGHT_RESULT}" != "success" ]; then
             echo "STATUS overall=failed"
             exit 1

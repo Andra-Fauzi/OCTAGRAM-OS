@@ -480,78 +480,13 @@ if [ "$check_only" -eq 1 ]; then
     exit 0
 fi
 
-# OpenSSL's Unix Configure target and libnghttp2-sys both include
-# <arpa/inet.h>. OCTAGRAM currently exposes the address ABI and inet_* API
-# through <netinet/in.h>, so add a build-only forwarding header to this
-# bootstrap's private sysroot copy. This happens only after the LLVM job has
-# consumed the canonical sysroot artifact: it must not change LLVM's input
-# fingerprint, sysroot source files, or the uploaded sysroot artifact.
-network_header_dir=$sysroot/usr/include/arpa
-network_header=$network_header_dir/inet.h
-mkdir -p "$network_header_dir"
-network_header_tmp=$(mktemp "$network_header_dir/.inet.h.XXXXXX")
-cat > "$network_header_tmp" <<'OCTAGRAM_ARPA_INET_H'
-#ifndef OCTAGRAM_ARPA_INET_H
-#define OCTAGRAM_ARPA_INET_H
+# <arpa/inet.h> and <netinet/tcp.h> ship with the sysroot itself
+# (user/include/arpa/inet.h and user/include/netinet/tcp.h), so the bootstrap
+# only verifies them here. It must not stage or modify sysroot headers: the
+# sysroot comes from the preflight artifact and is also an LLVM build input.
 
-#include <netinet/in.h>
-
-#ifndef INET_ADDRSTRLEN
-#define INET_ADDRSTRLEN 16
-#endif
-#ifndef INET6_ADDRSTRLEN
-#define INET6_ADDRSTRLEN 46
-#endif
-#ifndef INADDR_NONE
-#define INADDR_NONE ((in_addr_t)0xffffffffu)
-#endif
-#ifndef INADDR_BROADCAST
-#define INADDR_BROADCAST ((in_addr_t)0xffffffffu)
-#endif
-
-#endif /* OCTAGRAM_ARPA_INET_H */
-OCTAGRAM_ARPA_INET_H
-
-if [ -e "$network_header" ]; then
-    if ! cmp -s "$network_header_tmp" "$network_header"; then
-        rm -f "$network_header_tmp"
-        echo "bootstrap_rustc_octagram: error: refusing to overwrite conflicting $network_header" >&2
-        exit 1
-    fi
-    rm -f "$network_header_tmp"
-else
-    mv "$network_header_tmp" "$network_header"
-fi
-
-# OpenSSL's Unix sockets layer also includes <netinet/tcp.h>. For OCTAGRAM,
-# TCP_NODELAY is part of <netinet/in.h>; provide the conventional include path
-# only in this private Rust/Cargo sysroot copy.
-tcp_header_dir=$sysroot/usr/include/netinet
-tcp_header=$tcp_header_dir/tcp.h
-tcp_header_tmp=$(mktemp "$tcp_header_dir/.tcp.h.XXXXXX")
-cat > "$tcp_header_tmp" <<'OCTAGRAM_NETINET_TCP_H'
-#ifndef OCTAGRAM_NETINET_TCP_H
-#define OCTAGRAM_NETINET_TCP_H
-
-#include <netinet/in.h>
-
-#endif /* OCTAGRAM_NETINET_TCP_H */
-OCTAGRAM_NETINET_TCP_H
-
-if [ -e "$tcp_header" ]; then
-    if ! cmp -s "$tcp_header_tmp" "$tcp_header"; then
-        rm -f "$tcp_header_tmp"
-        echo "bootstrap_rustc_octagram: error: refusing to overwrite conflicting $tcp_header" >&2
-        exit 1
-    fi
-    rm -f "$tcp_header_tmp"
-else
-    mv "$tcp_header_tmp" "$tcp_header"
-fi
-
-# Verify both private networking compatibility headers before spending time
-# in x.py. The address conversion and TCP_NODELAY APIs are implemented by
-# OCTAGRAM libc; these headers only expose the standard include paths.
+# Verify the networking headers before spending time in x.py. The address
+# conversion and TCP_NODELAY APIs come from OCTAGRAM libc.
 if ! "$linker" --sysroot="$sysroot" -x c -fsyntax-only - <<'OCTAGRAM_INET_PROBE'
 #include <arpa/inet.h>
 #include <netinet/tcp.h>

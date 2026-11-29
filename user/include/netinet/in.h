@@ -40,6 +40,8 @@ struct sockaddr_in6 {
 /* Longest textual forms, including the terminating NUL, as in glibc. */
 #define INET_ADDRSTRLEN 16
 #define INET6_ADDRSTRLEN 46
+#define INADDR_NONE ((in_addr_t)0xffffffffu)
+#define INADDR_BROADCAST ((in_addr_t)0xffffffffu)
 #define IPPROTO_IP 0
 #define IPPROTO_ICMP 1
 #define IPPROTO_IGMP 2

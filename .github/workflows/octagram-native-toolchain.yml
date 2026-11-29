@@ -993,7 +993,7 @@ jobs:
           }
           trap cleanup EXIT
           printf 'ERASE-%s\n' "$loop_device" |
-            sudo ./tools/install-disk.sh --toolchain build/toolchain/octagram-toolchain "$loop_device"
+            sudo bash ./tools/install-disk.sh --toolchain build/toolchain/octagram-toolchain "$loop_device"
           sudo losetup -d "$loop_device"
           trap - EXIT
 

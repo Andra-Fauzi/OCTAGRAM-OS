@@ -893,6 +893,12 @@ jobs:
         with:
           submodules: recursive
 
+      - name: Download the native rustc + cargo artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: octagram-toolchain
+          path: build/toolchain/octagram-toolchain
+
       - name: Install image and kernel build dependencies
         run: |
           set -euo pipefail

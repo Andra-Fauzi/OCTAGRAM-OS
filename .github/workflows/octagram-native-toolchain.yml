@@ -91,6 +91,14 @@ on:
       - "patches/rust-std/**"
       - "patches/rust-libc/**"
       - "user/**"
+      - "kernel/**"
+      - "GNUmakefile"
+      - "limine.conf"
+      - "limine/**"
+      - ".gitmodules"
+      - "user/rust/**"
+      - "docs/rust-llvm-octagram-build.md"
+      - "docs/rustc-native-bootstrap-runbook.md"
       - ".github/workflows/octagram-native-toolchain.yml"
   pull_request:
     paths:
@@ -127,6 +135,14 @@ on:
       - "patches/rust-std/**"
       - "patches/rust-libc/**"
       - "user/**"
+      - "kernel/**"
+      - "GNUmakefile"
+      - "limine.conf"
+      - "limine/**"
+      - ".gitmodules"
+      - "user/rust/**"
+      - "docs/rust-llvm-octagram-build.md"
+      - "docs/rustc-native-bootstrap-runbook.md"
       - ".github/workflows/octagram-native-toolchain.yml"
 
 concurrency:
@@ -859,12 +875,19 @@ jobs:
             || { echo "FAIL: rustlib missing"; exit 1; }
           echo "TOOLCHAIN-VERIFY-PASS"
 
+      - name: Pack rustc + cargo with executable modes
+        if: success() && env.RUSTC_MODE == 'full' && steps.rustc-build.outputs.incomplete != 'true'
+        run: |
+          set -euo pipefail
+          tar -C build/toolchain -cf build/toolchain/octagram-toolchain.tar octagram-toolchain
+          tar -tvf build/toolchain/octagram-toolchain.tar | head -30
+
       - name: Upload rustc + cargo
         if: success() && env.RUSTC_MODE == 'full' && steps.rustc-build.outputs.incomplete != 'true'
         uses: actions/upload-artifact@v4
         with:
           name: octagram-toolchain
-          path: build/toolchain/octagram-toolchain
+          path: build/toolchain/octagram-toolchain.tar
           if-no-files-found: error
           compression-level: 0
           retention-days: 7
@@ -893,11 +916,19 @@ jobs:
         with:
           submodules: recursive
 
-      - name: Download the native rustc + cargo artifact
+      - name: Download and extract the native rustc + cargo artifact
         uses: actions/download-artifact@v4
         with:
           name: octagram-toolchain
-          path: build/toolchain/octagram-toolchain
+          path: build/toolchain
+      - name: Restore toolchain executable modes
+        run: |
+          set -euo pipefail
+          test -s build/toolchain/octagram-toolchain.tar
+          tar -C build/toolchain -xf build/toolchain/octagram-toolchain.tar
+          rm build/toolchain/octagram-toolchain.tar
+          test -x build/toolchain/octagram-toolchain/bin/rustc
+          test -x build/toolchain/octagram-toolchain/bin/cargo
 
       - name: Install image and kernel build dependencies
         run: |
@@ -906,7 +937,7 @@ jobs:
           sudo apt-get install -y \
             build-essential binutils nasm lld xorriso mtools gdisk \
             dosfstools e2fsprogs util-linux parted qemu-system-x86 \
-            python3 curl git autoconf automake autopoint gettext perl texinfo zstd
+            python3 curl git autoconf automake autopoint gettext perl texinfo zstd ovmf
 
       - name: Install pinned Rust nightly
         run: |
@@ -1028,6 +1059,40 @@ jobs:
           test -s "$mount_dir/boot/kernel"
           sudo umount "$mount_dir"
           echo "DISK-IMAGE-VERIFY-PASS"
+
+      - name: Boot the installed disk image in QEMU
+        shell: bash
+        run: |
+          set -Eeuo pipefail
+          code="$(find /usr/share/OVMF -maxdepth 1 -type f \\( -name 'OVMF_CODE_4M.fd' -o -name 'OVMF_CODE.fd' \\) | head -n 1)"
+          vars_template="$(find /usr/share/OVMF -maxdepth 1 -type f \\( -name 'OVMF_VARS_4M.fd' -o -name 'OVMF_VARS.fd' \\) | head -n 1)"
+          test -s "$code" || { echo "OVMF code firmware not found"; exit 1; }
+          test -s "$vars_template" || { echo "OVMF vars template not found"; exit 1; }
+          cp "$vars_template" "$RUNNER_TEMP/OVMF_VARS.fd"
+          boot_log="$RUNNER_TEMP/octagram-qemu-debugcon.log"
+          set +e
+          timeout --signal=TERM --kill-after=5s 60s qemu-system-x86_64 \\
+            -machine q35 -m 4G -display none -monitor none -serial none \\
+            -no-reboot -no-shutdown \\
+            -drive if=pflash,unit=0,format=raw,readonly=on,file="$code" \\
+            -drive if=pflash,unit=1,format=raw,file="$RUNNER_TEMP/OVMF_VARS.fd" \\
+            -device ich9-ahci,id=ahci \\
+            -drive if=none,id=osdisk,format=raw,file="$IMAGE" \\
+            -device ide-hd,drive=osdisk,bus=ahci.0 \\
+            -debugcon "file:$boot_log" -global isa-debugcon.iobase=0xe9
+          qemu_status=$?
+          set -e
+          if [ "$qemu_status" -ne 124 ] && [ "$qemu_status" -ne 0 ]; then
+            echo "QEMU exited unexpectedly with status $qemu_status"
+            cat "$boot_log" 2>/dev/null || true
+            exit 1
+          fi
+          if ! grep -q 'OCTAGRAM_QEMU_BOOT_OK' "$boot_log"; then
+            echo "QEMU did not reach the kernel boot marker"
+            cat "$boot_log" 2>/dev/null || true
+            exit 1
+          fi
+          echo "QEMU-DISK-BOOT-PASS"
 
       - name: Compress the disk image
         run: zstd -T0 -3 -f "$IMAGE" -o octagram-toolchain-disk.img.zst

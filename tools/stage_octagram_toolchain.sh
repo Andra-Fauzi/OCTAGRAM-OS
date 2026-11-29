@@ -79,6 +79,23 @@ if [ ! -d "$source_dir/lib/rustlib" ]; then
 fi
 cp -R "$source_dir/lib/rustlib" "$output_dir/lib/rustlib"
 
+# The bootstrap sysroot links lib/rustlib/src/rust and lib/rustlib/rustc-src/rust
+# back into the Rust checkout. `cp -R` keeps those links, and
+# actions/upload-artifact follows symlinks, so the whole checkout (about 25 GiB,
+# 177k files) ended up in the artifact while `du` and `find -type f` on the
+# staged tree reported under 1 GiB. The links would dangle in the guest anyway,
+# so record where they pointed and drop them. A real rust-src tree for
+# -Z build-std has to ship as its own artifact.
+symlink_list=$(find "$output_dir" -type l -print)
+if [ -n "$symlink_list" ]; then
+    printf '%s\n' "$symlink_list" | while IFS= read -r link; do
+        echo "stage_octagram_toolchain: dropping symlink ${link#"$output_dir"/} -> $(readlink "$link")" >&2
+        rm -f "$link"
+    done
+    # The link parents are empty once the links are gone.
+    rmdir "$output_dir/lib/rustlib/src" "$output_dir/lib/rustlib/rustc-src" 2>/dev/null || true
+fi
+
 # Diagnostic audit: report the actual sysroot shape before making any pruning
 # decisions. This is intentionally read-only; do not follow or rewrite symlinks.
 echo "=== OCTAGRAM TOOLCHAIN STAGING AUDIT ==="
@@ -102,6 +119,28 @@ for entry in "$output_dir"/lib/rustlib/*; do
     fi
 done
 echo "=== END STAGING AUDIT ==="
+
+# Size guard: the staged toolchain is a few hundred MiB. Fail here, before the
+# upload, if something unexpected was copied in. OCTAGRAM_STAGE_MAX_KIB
+# overrides the limit (default 3 GiB).
+if [ -n "$(find "$output_dir" -type l -print)" ]; then
+    echo "stage_octagram_toolchain: error: symlinks remain in $output_dir; upload would follow them" >&2
+    exit 1
+fi
+size_kib=$(du -sk "$output_dir" | cut -f1)
+max_kib=${OCTAGRAM_STAGE_MAX_KIB:-3145728}
+case $max_kib in
+    ''|*[!0-9]*)
+        echo "stage_octagram_toolchain: error: OCTAGRAM_STAGE_MAX_KIB must be an integer, got '$max_kib'" >&2
+        exit 2
+        ;;
+esac
+if [ "$size_kib" -gt "$max_kib" ]; then
+    echo "stage_octagram_toolchain: error: staged tree is $size_kib KiB, limit is $max_kib KiB" >&2
+    du -h --max-depth=3 "$output_dir" | sort -h | tail -10 >&2
+    exit 1
+fi
+
 
 # A compiler without the host standard library cannot build anything.
 host_std_dir=$output_dir/lib/rustlib/$host/lib

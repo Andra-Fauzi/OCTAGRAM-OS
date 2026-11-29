@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Install OCTAGRAM-OS to an internal SATA disk (UEFI/GPT + EXT2 root).
-# Usage: sudo ./tools/install-disk.sh [options] /dev/sdX [path/to/kernel]
+# Install OCTAGRAM-OS to a SATA disk or loop-backed disk image (UEFI/GPT + EXT2 root).
+# Usage: sudo ./tools/install-disk.sh [options] /dev/sdX|/dev/loopN [path/to/kernel]
 #   --toolchain DIR   install a bootstrapped native toolchain into /toolchain
 #                     (build/toolchain/octagram-toolchain from
 #                     tools/bootstrap_rustc_octagram.sh)
@@ -35,7 +35,8 @@ done
 [[ -n "$DISK" ]] || die "Usage: sudo $0 [--toolchain DIR] /dev/sdX [kernel-file]"
 [[ -b "$DISK" ]] || die "$DISK is not a block device."
 [[ -f "$KERNEL" ]] || die "Kernel not found: $KERNEL"
-[[ "$(lsblk -dn -o TYPE "$DISK")" == "disk" ]] || die "Pass a whole disk, not a partition."
+DISK_TYPE="$(lsblk -dn -o TYPE "$DISK" | tr -d \"[:space:]\")"
+[[ "$DISK_TYPE" == "disk" || "$DISK_TYPE" == "loop" ]] || die "Pass a whole disk or loop device, not a partition."
 for cmd in lsblk sgdisk partprobe mkfs.vfat mkfs.ext2 mount umount blkid; do
   command -v "$cmd" >/dev/null || die "Missing required command: $cmd"
 done

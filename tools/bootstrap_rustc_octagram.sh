@@ -979,20 +979,45 @@ fi
 # stage1 sysroot for the freestanding target.
 build_dir=$rust_checkout/build
 
+copy_host_std_from() {
+    src=$1
+    if [ ! -d "$src" ] || ! ls "$src"/libstd-*.rlib >/dev/null 2>&1; then
+        return 1
+    fi
+    destination="$stage_root/lib/rustlib/$HOST/lib"
+    mkdir -p "$destination"
+    # Copy the full output directory: std may depend on companion rlibs and
+    # metadata files emitted beside libstd in stage1-std's dist/build tree.
+    cp -R "$src/." "$destination/"
+    echo "using host std from $src"
+    return 0
+}
+
 copy_host_std() {
     if ls "$stage_root/lib/rustlib/$HOST/lib"/libstd-*.rlib >/dev/null 2>&1; then
         return 0
     fi
+
+    # First check the conventional stage1 sysroot locations.
     for src in \
-        "$build_dir/host/stage1/lib/rustlib/$HOST" \
-        "$build_dir/x86_64-unknown-linux-gnu/stage1/lib/rustlib/$HOST"; do
-        if ls "$src/lib"/libstd-*.rlib >/dev/null 2>&1; then
-            mkdir -p "$stage_root/lib/rustlib/$HOST"
-            cp -R "$src/." "$stage_root/lib/rustlib/$HOST/"
-            echo "using host std from $src"
+        "$build_dir/host/stage1/lib/rustlib/$HOST/lib" \
+        "$build_dir/x86_64-unknown-linux-gnu/stage1/lib/rustlib/$HOST/lib"; do
+        if copy_host_std_from "$src"; then
             return 0
         fi
     done
+
+    # Rust bootstrap can emit cross-built std under stage1-std's dist output
+    # instead of installing it into stage1/lib/rustlib. This is the location
+    # observed in CI logs, for example:
+    # stage1-std/$HOST/dist/build/std/<hash>/out/libstd-*.rlib
+    std_archive=$(find "$build_dir" -type f \
+        -path "*/stage1-std/$HOST/dist/build/std/*/out/libstd-*.rlib" \
+        -print -quit 2>/dev/null)
+    if [ -n "$std_archive" ]; then
+        copy_host_std_from "$(dirname "$std_archive")" && return 0
+    fi
+
     return 1
 }
 

@@ -102,12 +102,17 @@ def main() -> int:
         tests = (
             ("/toolchain/bin/rustc --version", re.compile(r"\brustc\s+\d"), "rustc"),
             ("/toolchain/bin/cargo --version", re.compile(r"\bcargo\s+\d"), "cargo"),
+            (
+                "/toolchain/bin/rustc --target x86_64-unknown-none --crate-type lib --emit=obj /home/octagram/rust-none-core-smoke.rs -o /tmp/rust-none-core-smoke.o",
+                None,
+                "none-core",
+            ),
         )
         for command, version_pattern, label in tests:
             offset = len(serial_text())
             send_line(monitor, command)
-            if not wait_for_pattern(version_pattern, offset, 180):
-                print(f"TOOLCHAIN-{label.upper()}-FAIL: version output not observed")
+            if version_pattern is not None and not wait_for_pattern(version_pattern, offset, 180):
+                print(f"TOOLCHAIN-{label.upper()}-FAIL: expected compiler output not observed")
                 print(serial_text()[-6000:])
                 return 1
             if not wait_for_text("program exited with status 0", offset, 180):
@@ -118,7 +123,8 @@ def main() -> int:
                 print(f"TOOLCHAIN-{label.upper()}-FAIL: shell prompt did not return")
                 print(serial_text()[-6000:])
                 return 1
-            print(f"TOOLCHAIN-{label.upper()}-VERSION-PASS")
+            suffix = "COMPILE" if label == "none-core" else "VERSION"
+            print(f"TOOLCHAIN-{label.upper()}-{suffix}-PASS")
 
         print("OCTAGRAM-TOOLCHAIN-DISK-QEMU-PASS")
         return 0

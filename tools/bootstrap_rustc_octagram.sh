@@ -975,6 +975,40 @@ if [ ! -x "$stage_root/bin/rustc" ]; then
     exit 1
 fi
 
+# Capture host std before another x.py invocation can reassemble the
+# stage1 sysroot for the freestanding target.
+build_dir=$rust_checkout/build
+
+copy_host_std() {
+    if ls "$stage_root/lib/rustlib/$HOST/lib"/libstd-*.rlib >/dev/null 2>&1; then
+        return 0
+    fi
+    for src in \
+        "$build_dir/host/stage1/lib/rustlib/$HOST" \
+        "$build_dir/x86_64-unknown-linux-gnu/stage1/lib/rustlib/$HOST"; do
+        if ls "$src/lib"/libstd-*.rlib >/dev/null 2>&1; then
+            mkdir -p "$stage_root/lib/rustlib/$HOST"
+            cp -R "$src/." "$stage_root/lib/rustlib/$HOST/"
+            echo "using host std from $src"
+            return 0
+        fi
+    done
+    return 1
+}
+
+# The host std is cross-built by the Linux stage1 compiler and normally lives
+# in its sysroot. Copy it now, before the stage1 core build below reassembles
+# that sysroot. If it is absent, ask x.py to build it from this pinned checkout.
+if ! copy_host_std; then
+    echo "host std not in the stage1 sysroot; rebuilding it with stage1"
+    (
+        cd "$rust_checkout"
+        ./x.py build --stage 1 \
+            --host x86_64-unknown-linux-gnu --target "$HOST" library/std -j "$jobs"
+    )
+    copy_host_std || true
+fi
+
 # Build the freestanding core with the stage-1 compiler for the build
 # machine. Stage 2 for $HOST is an OCTAGRAM executable and cannot run on the
 # Linux runner, while stage 1 is a host-runnable compiler built from RUST_PIN.
@@ -990,7 +1024,6 @@ echo "building stage-1 core for $TARGET with the pinned Rust source"
 # compiler without its sysroot instead of letting it reach an image.
 # Bootstrap keeps Cargo in stage2-tools-bin rather than stage2/bin.
 # Gather it into the canonical stage2 layout expected by the staging script.
-build_dir=$rust_checkout/build
 if [ ! -f "$stage_root/bin/cargo" ]; then
     candidate=$(find "$build_dir" -type f -name cargo \
         -path "*-tools/$HOST/release/cargo" 2>/dev/null | head -n 1)
@@ -1006,23 +1039,10 @@ if [ ! -f "$stage_root/bin/cargo" ]; then
     find "$build_dir" -type f -name cargo -perm -u+x 2>/dev/null | head -20 >&2 || true
 fi
 
-# The compiler host is OCTAGRAM, but its std is cross-built by the Linux
-# stage1 compiler. Copy that host std into the stage2 sysroot before staging.
 if ! ls "$stage_root/lib/rustlib/$HOST/lib"/libstd-*.rlib >/dev/null 2>&1; then
-    for src in \
-        "$build_dir/host/stage1/lib/rustlib/$HOST" \
-        "$build_dir/x86_64-unknown-linux-gnu/stage1/lib/rustlib/$HOST"; do
-        if ls "$src/lib"/libstd-*.rlib >/dev/null 2>&1; then
-            mkdir -p "$stage_root/lib/rustlib/$HOST"
-            cp -R "$src/." "$stage_root/lib/rustlib/$HOST/"
-            echo "using host std from $src"
-            break
-        fi
-    done
-fi
-if ! ls "$stage_root/lib/rustlib/$HOST/lib"/libstd-*.rlib >/dev/null 2>&1; then
-    echo "bootstrap_rustc_octagram: host std not found; candidate artifacts:" >&2
+    echo "bootstrap_rustc_octagram: error: host std for $HOST is still missing" >&2
     find "$build_dir" -name 'libstd-*.rlib' -path "*$HOST*" 2>/dev/null | head -30 >&2 || true
+    exit 1
 fi
 
 # Add the target core built by the matching pinned stage-1 compiler.

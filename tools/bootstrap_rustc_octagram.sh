@@ -975,24 +975,15 @@ if [ ! -x "$stage_root/bin/rustc" ]; then
     exit 1
 fi
 
-# Build core for the freestanding target with the same pinned Rust checkout
-# and stage-2 compiler. Do not rely on the runner rustup component: its
-# compiler metadata may not match the compiler shipped to the guest.
-echo "building stage-2 core for $TARGET"
+# Build the freestanding core with the stage-1 compiler for the build
+# machine. Stage 2 for $HOST is an OCTAGRAM executable and cannot run on the
+# Linux runner, while stage 1 is a host-runnable compiler built from RUST_PIN.
+echo "building stage-1 core for $TARGET with the pinned Rust source"
 (
     cd "$rust_checkout"
-    ./x.py build --stage 2 library/core --target "$TARGET" -j "$jobs"
+    ./x.py build --stage 1 --host x86_64-unknown-linux-gnu \
+        --target "$TARGET" library/core -j "$jobs"
 )
-core_candidate=$(find "$rust_checkout/build" -type f \
-    -path "*/$TARGET/lib/libcore-*.rlib" -print -quit 2>/dev/null)
-if [ -z "$core_candidate" ]; then
-    echo "bootstrap_rustc_octagram: error: stage-2 core for $TARGET was not produced" >&2
-    find "$rust_checkout/build" -type f -name "libcore-*.rlib" -print | head -30 >&2 || true
-    exit 1
-fi
-mkdir -p "$stage_root/lib/rustlib/$TARGET/lib"
-cp "$core_candidate" "$stage_root/lib/rustlib/$TARGET/lib/"
-echo "staged target core: $core_candidate"
 
 # Staging validates the result: ELF binaries, a host std rlib, and a manifest
 # the installer/packaging steps can audit. It refuses a host toolchain or a
@@ -1034,9 +1025,8 @@ if ! ls "$stage_root/lib/rustlib/$HOST/lib"/libstd-*.rlib >/dev/null 2>&1; then
     find "$build_dir" -name 'libstd-*.rlib' -path "*$HOST*" 2>/dev/null | head -30 >&2 || true
 fi
 
-# Add the target core built by the matching pinned stage0 compiler. The helper
-# refuses to copy rlibs when the stage0 compiler commit differs from this source
-# checkout, avoiding an apparently complete but metadata-incompatible sysroot.
+# Add the target core built by the matching pinned stage-1 compiler.
+# The helper rejects mismatched compiler metadata before copying the archive.
 sh "$repo_root/tools/stage_rust_none_core.sh" \
     --rust-checkout "$rust_checkout" \
     --stage-dir "$stage_root" \

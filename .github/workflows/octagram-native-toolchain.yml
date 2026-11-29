@@ -63,6 +63,8 @@ on:
       - "tools/check_octagram_llvm_ci.py"
       - "tools/build_octagram_toolchain.sh"
       - "tools/stage_octagram_toolchain.sh"
+      - "tools/stage_rust_none_core.sh"
+      - "tools/qemu_toolchain_disk_smoke_test.py"
       - "tools/stage_octagram_sysroot.py"
       - "tools/install-disk.sh"
       - "tools/check_octagram_runtime_probes.sh"
@@ -188,6 +190,7 @@ jobs:
                         tools/build_llvm_octagram.sh \
                         tools/bootstrap_rustc_octagram.sh \
                         tools/stage_octagram_toolchain.sh \
+                        tools/stage_rust_none_core.sh \
                         tools/check_octagram_llvm_config.sh \
                         tools/check_octagram_runtime_probes.sh \
                         tools/check_octagram_cmake_threads.sh; do
@@ -710,7 +713,7 @@ jobs:
       - name: Install Rust stage0 toolchain
         run: |
           rustup toolchain install "$OCTAGRAM_RUST_TOOLCHAIN" \
-            --profile minimal --component rustfmt
+            --profile minimal --component rustfmt --target x86_64-unknown-none
           rustup default "$OCTAGRAM_RUST_TOOLCHAIN"
           rustc -vV
 
@@ -753,7 +756,7 @@ jobs:
         uses: actions/cache/restore@v4
         with:
           path: build/toolchain/rust
-          key: octagram-rust-build-${{ env.LLVM_VERSION }}-${{ hashFiles('tools/bootstrap_rustc_octagram.sh', 'tools/patch_rust_llvm_octagram.py', 'tools/octagram-rust-linker.sh', 'tools/host_llvm_config_wrapper.py', 'tools/apply_rust_libc_octagram.py', 'tools/apply_rust_octagram_host_target.py', 'tools/patch_rust_std_octagram.py', 'tools/patch_getrandom_octagram.py', 'tools/patch_errno_octagram.py', 'tools/patch_tempfile_octagram.py', 'tools/patch_filetime_octagram.py', 'tools/patch_socket2_octagram.py', 'tools/patch_rustix_octagram.py', 'tools/patch_terminal_size_octagram.py', 'tools/patch_ctrlc_octagram.py', 'tools/patch_nix_octagram.py', 'tools/patch_openssl_src_octagram.py', 'patches/rustix-1.1.6-octagram.patch', 'tools/stage_octagram_toolchain.sh', 'patches/rust/**', 'patches/rust-std/**', 'patches/libc/**', 'patches/rust-libc/**', 'user/toolchain/**', 'user/include/**', 'user/*.c') }}-${{ github.run_id }}-${{ github.run_attempt }}
+          key: octagram-rust-build-${{ env.LLVM_VERSION }}-${{ hashFiles('tools/bootstrap_rustc_octagram.sh', 'tools/patch_rust_llvm_octagram.py', 'tools/octagram-rust-linker.sh', 'tools/host_llvm_config_wrapper.py', 'tools/apply_rust_libc_octagram.py', 'tools/apply_rust_octagram_host_target.py', 'tools/patch_rust_std_octagram.py', 'tools/patch_getrandom_octagram.py', 'tools/patch_errno_octagram.py', 'tools/patch_tempfile_octagram.py', 'tools/patch_filetime_octagram.py', 'tools/patch_socket2_octagram.py', 'tools/patch_rustix_octagram.py', 'tools/patch_terminal_size_octagram.py', 'tools/patch_ctrlc_octagram.py', 'tools/patch_nix_octagram.py', 'tools/patch_openssl_src_octagram.py', 'patches/rustix-1.1.6-octagram.patch', 'tools/stage_octagram_toolchain.sh', 'tools/stage_rust_none_core.sh', 'patches/rust/**', 'patches/rust-std/**', 'patches/libc/**', 'patches/rust-libc/**', 'user/toolchain/**', 'user/include/**', 'user/*.c') }}-${{ github.run_id }}-${{ github.run_attempt }}
           restore-keys: |
             octagram-rust-build-${{ env.LLVM_VERSION }}-${{ hashFiles('tools/bootstrap_rustc_octagram.sh', 'tools/patch_rust_llvm_octagram.py', 'tools/octagram-rust-linker.sh', 'tools/host_llvm_config_wrapper.py', 'tools/apply_rust_libc_octagram.py', 'tools/apply_rust_octagram_host_target.py', 'tools/patch_rust_std_octagram.py', 'tools/patch_getrandom_octagram.py', 'tools/patch_errno_octagram.py', 'tools/patch_tempfile_octagram.py', 'tools/patch_filetime_octagram.py', 'tools/patch_socket2_octagram.py', 'tools/patch_rustix_octagram.py', 'tools/patch_terminal_size_octagram.py', 'tools/patch_ctrlc_octagram.py', 'tools/patch_nix_octagram.py', 'tools/patch_openssl_src_octagram.py', 'patches/rustix-1.1.6-octagram.patch', 'tools/stage_octagram_toolchain.sh', 'patches/rust/**', 'patches/rust-std/**', 'patches/libc/**', 'patches/rust-libc/**', 'user/toolchain/**', 'user/include/**', 'user/*.c') }}-
 
@@ -873,6 +876,8 @@ jobs:
           done
           test -d "$stage/lib/rustlib" \
             || { echo "FAIL: rustlib missing"; exit 1; }
+          test -n "$(find "$stage/lib/rustlib/x86_64-unknown-none/lib" -maxdepth 1 -name 'libcore-*.rlib' -print -quit)" \
+            || { echo "FAIL: x86_64-unknown-none core missing"; exit 1; }
           echo "TOOLCHAIN-VERIFY-PASS"
 
       - name: Pack rustc + cargo with executable modes
@@ -1060,7 +1065,7 @@ jobs:
           sudo umount "$mount_dir"
           echo "DISK-IMAGE-VERIFY-PASS"
 
-      - name: Boot the installed disk image in QEMU
+      - name: Boot disk image and execute rustc/cargo in OCTAGRAM
         shell: bash
         run: |
           set -Eeuo pipefail
@@ -1070,29 +1075,43 @@ jobs:
           test -s "$vars_template" || { echo "OVMF vars template not found"; exit 1; }
           cp "$vars_template" "$RUNNER_TEMP/OVMF_VARS.fd"
           boot_log="$RUNNER_TEMP/octagram-qemu-debugcon.log"
-          set +e
-          timeout --signal=TERM --kill-after=5s 60s qemu-system-x86_64 \
-            -machine q35 -m 4G -display none -monitor none -serial none \
+          serial_log="$RUNNER_TEMP/octagram-qemu-serial.log"
+          monitor_socket="$RUNNER_TEMP/octagram-qemu-monitor.sock"
+          qemu-system-x86_64 \
+            -machine q35 -m 4G -display none \
             -no-reboot -no-shutdown \
             -drive if=pflash,unit=0,format=raw,readonly=on,file="$code" \
             -drive if=pflash,unit=1,format=raw,file="$RUNNER_TEMP/OVMF_VARS.fd" \
             -device ich9-ahci,id=ahci \
             -drive if=none,id=osdisk,format=raw,file="$IMAGE" \
             -device ide-hd,drive=osdisk,bus=ahci.0 \
-            -debugcon "file:$boot_log" -global isa-debugcon.iobase=0xe9
-          qemu_status=$?
-          set -e
-          if [ "$qemu_status" -ne 124 ] && [ "$qemu_status" -ne 0 ]; then
-            echo "QEMU exited unexpectedly with status $qemu_status"
-            cat "$boot_log" 2>/dev/null || true
+            -device qemu-xhci,id=xhci -device usb-kbd,bus=xhci.0 \
+            -serial "file:$serial_log" \
+            -monitor "unix:$monitor_socket,server,nowait" \
+            -debugcon "file:$boot_log" -global isa-debugcon.iobase=0xe9 \
+            >/tmp/qemu-toolchain.stderr 2>&1 &
+          qemu_pid=$!
+          cleanup_qemu() {
+            kill "$qemu_pid" 2>/dev/null || true
+            wait "$qemu_pid" 2>/dev/null || true
+          }
+          trap cleanup_qemu EXIT
+          if ! MON="$monitor_socket" SERIAL="$serial_log" \
+               python3 tools/qemu_toolchain_disk_smoke_test.py; then
+            echo "QEMU stderr:"
+            cat /tmp/qemu-toolchain.stderr 2>/dev/null || true
+            echo "QEMU serial:"
+            tail -200 "$serial_log" 2>/dev/null || true
+            echo "QEMU debugcon:"
+            tail -200 "$boot_log" 2>/dev/null || true
             exit 1
           fi
-          if ! grep -q 'OCTAGRAM_QEMU_BOOT_OK' "$boot_log"; then
-            echo "QEMU did not reach the kernel boot marker"
+          grep -q 'OCTAGRAM_QEMU_BOOT_OK' "$boot_log" || {
+            echo "Kernel boot marker missing from debugcon"
             cat "$boot_log" 2>/dev/null || true
             exit 1
-          fi
-          echo "QEMU-DISK-BOOT-PASS"
+          }
+          echo "QEMU-DISK-BOOT-AND-TOOLCHAIN-PASS"
 
       - name: Compress the disk image
         run: zstd -T0 -3 -f "$IMAGE" -o octagram-toolchain-disk.img.zst

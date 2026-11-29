@@ -79,6 +79,30 @@ if [ ! -d "$source_dir/lib/rustlib" ]; then
 fi
 cp -R "$source_dir/lib/rustlib" "$output_dir/lib/rustlib"
 
+# Diagnostic audit: report the actual sysroot shape before making any pruning
+# decisions. This is intentionally read-only; do not follow or rewrite symlinks.
+echo "=== OCTAGRAM TOOLCHAIN STAGING AUDIT ==="
+echo "--- staged tree size (largest directories) ---"
+du -h --max-depth=4 "$output_dir" 2>/dev/null | sort -h | tail -15
+echo "--- symlinks (first 40) ---"
+find "$output_dir" -type l -print | head -40
+echo "--- symlink count ---"
+find "$output_dir" -type l -print | wc -l
+echo "--- regular-file count ---"
+find "$output_dir" -type f -print | wc -l
+echo "--- rustlib top-level entries ---"
+for entry in "$output_dir"/lib/rustlib/*; do
+    [ -e "$entry" ] || [ -L "$entry" ] || continue
+    if [ -d "$entry" ]; then
+        printf '%s: ' "$(basename "$entry")"
+        find "$entry" -type f -print | wc -l
+        du -sh "$entry"
+    else
+        ls -ld "$entry"
+    fi
+done
+echo "=== END STAGING AUDIT ==="
+
 # A compiler without the host standard library cannot build anything.
 host_std_dir=$output_dir/lib/rustlib/$host/lib
 set +e

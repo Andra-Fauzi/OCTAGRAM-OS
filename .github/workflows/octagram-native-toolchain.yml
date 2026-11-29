@@ -718,7 +718,7 @@ jobs:
       - name: Install Rust stage0 toolchain
         run: |
           rustup toolchain install "$OCTAGRAM_RUST_TOOLCHAIN" \
-            --profile minimal --component rustfmt --target x86_64-unknown-none
+            --profile minimal --component rustfmt
           rustup default "$OCTAGRAM_RUST_TOOLCHAIN"
           rustc -vV
 

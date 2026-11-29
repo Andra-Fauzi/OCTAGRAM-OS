@@ -982,17 +982,14 @@ fi
 # Gather it into the canonical stage2 layout expected by the staging script.
 build_dir=$rust_checkout/build
 if [ ! -f "$stage_root/bin/cargo" ]; then
-    for candidate in \
-        "$build_dir/$HOST/stage2-tools-bin/cargo" \
-        "$build_dir/$HOST/stage2-tools/$HOST/release/cargo"; do
-        if [ -f "$candidate" ]; then
-            mkdir -p "$stage_root/bin"
-            cp "$candidate" "$stage_root/bin/cargo"
-            chmod 0755 "$stage_root/bin/cargo"
-            echo "using cargo from $candidate"
-            break
-        fi
-    done
+    candidate=$(find "$build_dir" -type f -name cargo \
+        -path "*-tools/$HOST/release/cargo" 2>/dev/null | head -n 1)
+    if [ -n "$candidate" ]; then
+        mkdir -p "$stage_root/bin"
+        cp "$candidate" "$stage_root/bin/cargo"
+        chmod 0755 "$stage_root/bin/cargo"
+        echo "using cargo from $candidate"
+    fi
 fi
 if [ ! -f "$stage_root/bin/cargo" ]; then
     echo "bootstrap_rustc_octagram: cargo not found in stage2 or stage2-tools; candidates:" >&2

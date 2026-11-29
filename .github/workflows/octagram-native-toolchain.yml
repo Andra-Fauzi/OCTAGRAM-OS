@@ -101,6 +101,7 @@ on:
       - "tools/build_octagram_toolchain.sh"
       - "tools/stage_octagram_toolchain.sh"
       - "tools/stage_octagram_sysroot.py"
+      - "tools/install-disk.sh"
       - "tools/check_octagram_runtime_probes.sh"
       - "tools/check_octagram_rust_target_sync.py"
       - "tools/apply_rust_octagram_host_target.py"
@@ -1066,6 +1067,7 @@ jobs:
           else
             echo "STATUS rustc-cargo=${RUSTC_RESULT}"
           fi
+          echo "STATUS disk-image=${DISK_IMAGE_RESULT}"
           echo "STATUS guest-runtime=not-run (butuh QEMU; lihat docs/rust-llvm-octagram-build.md)"
           if [ "${PREFLIGHT_RESULT}" != "success" ]; then
             echo "STATUS overall=failed"

@@ -1034,6 +1034,14 @@ if ! ls "$stage_root/lib/rustlib/$HOST/lib"/libstd-*.rlib >/dev/null 2>&1; then
     find "$build_dir" -name 'libstd-*.rlib' -path "*$HOST*" 2>/dev/null | head -30 >&2 || true
 fi
 
+# Add the target core built by the matching pinned stage0 compiler. The helper
+# refuses to copy rlibs when the stage0 compiler commit differs from this source
+# checkout, avoiding an apparently complete but metadata-incompatible sysroot.
+sh "$repo_root/tools/stage_rust_none_core.sh" \
+    --rust-checkout "$rust_checkout" \
+    --stage-dir "$stage_root" \
+    --target "$TARGET"
+
 llvm_version=$target_llvm_reported
 "$repo_root/tools/stage_octagram_toolchain.sh" \
     --source "$stage_root" \

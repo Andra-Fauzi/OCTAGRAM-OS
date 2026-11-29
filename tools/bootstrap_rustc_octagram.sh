@@ -978,7 +978,7 @@ fi
 # Staging validates the result: ELF binaries, a host std rlib, and a manifest
 # the installer/packaging steps can audit. It refuses a host toolchain or a
 # compiler without its sysroot instead of letting it reach an image.
-llvm_version=$("$llvm_config" --version 2>/dev/null || echo unknown)
+llvm_version=$target_llvm_reported
 "$repo_root/tools/stage_octagram_toolchain.sh" \
     --source "$stage_root" \
     --output "$stage_dir" \

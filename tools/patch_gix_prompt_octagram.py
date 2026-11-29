@@ -42,7 +42,7 @@ use std::{
     os::fd::AsRawFd,
 };
 
-use gix_error::{ErrorExt, Message, Result, message};
+use gix_error::{ErrorExt, Message, Result, ResultExt, message};
 
 use crate::{Mode, Options};
 

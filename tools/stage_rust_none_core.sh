@@ -66,7 +66,10 @@ set -- "$target_libdir"/libcore-*.rlib
 
 destination="$stage_dir/lib/rustlib/$target/lib"
 mkdir -p "$destination"
-cp -a "$target_libdir"/libcore-*.rlib "$destination/"
+# Keep the complete target sysroot output from this x.py build, not only
+# libcore: depending on the compiler revision this can also contain
+# compiler_builtins and rustc's target-side support archives.
+cp -a "$target_libdir"/. "$destination/"
 set -- "$destination"/libcore-*.rlib
 [ -f "$1" ] || {
     echo "stage_rust_none_core: libcore copy verification failed in $destination" >&2

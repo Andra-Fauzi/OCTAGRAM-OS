@@ -154,19 +154,17 @@ if [ ! -e "$1" ]; then
 fi
 host_std=$1
 
-# The guest's freestanding programs build for `--target x86_64-unknown-none`;
-# without that core, only host-target builds work, so warn instead of failing.
-target_std_json=null
+# The freestanding target is part of the delivered toolchain contract.
+# Fail staging instead of publishing a compiler that cannot compile its
+# documented --target triple.
 target_std_dir=$output_dir/lib/rustlib/$target/lib
-set +e
 set -- "$target_std_dir"/libcore-*.rlib
-set -e
-if [ -e "$1" ]; then
-    target_std_json="\"$(basename "$1")\""
-else
-    echo "stage_octagram_toolchain: warning: core for $target is missing;" >&2
-    echo "stage_octagram_toolchain:          rustc --target $target will not work" >&2
+if [ ! -f "$1" ]; then
+    echo "stage_octagram_toolchain: error: core for $target is missing in $target_std_dir" >&2
+    echo "stage_octagram_toolchain: build library/core with the pinned stage-2 compiler first" >&2
+    exit 1
 fi
+target_std_json="\"$(basename "$1")\""
 
 rustc_size=$(wc -c < "$output_dir/bin/rustc" | tr -d ' ')
 cargo_size=0

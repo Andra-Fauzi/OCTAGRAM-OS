@@ -161,7 +161,7 @@ target_std_dir=$output_dir/lib/rustlib/$target/lib
 set -- "$target_std_dir"/libcore-*.rlib
 if [ ! -f "$1" ]; then
     echo "stage_octagram_toolchain: error: core for $target is missing in $target_std_dir" >&2
-    echo "stage_octagram_toolchain: build library/core with the pinned stage-2 compiler first" >&2
+    echo "stage_octagram_toolchain: stage the target component from the matching pinned Rust compiler first" >&2
     exit 1
 fi
 target_std_json="\"$(basename "$1")\""
@@ -193,4 +193,5 @@ if [ "$cargo_present" -eq 1 ]; then
 else
     echo "  cargo:    absent"
 fi
-echo "  host std: $(basename "$host_std")"
+echo "  host std:   $(basename "$host_std")"
+echo "  target core: $(basename "$1")"

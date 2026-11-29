@@ -939,7 +939,7 @@ if [ "$budget_seconds" -gt 0 ]; then
         # cargo job that ignores SIGINT, and the job would then be killed at six
         # hours with nothing checkpointed.
         for signal in INT TERM KILL; do
-            printf '%s\\n' "$signal" > "$stop_signal_file"
+            printf '%s\n' "$signal" > "$stop_signal_file"
             build_tree_pids "$build_pid" > "$stop_pids_file"
             kill_build_tree "$signal" "$build_pid"
             grace=$stop_grace_int

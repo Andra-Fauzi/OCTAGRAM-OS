@@ -771,7 +771,34 @@ jobs:
             echo "FRESH-BUILD: discarding the restored bootstrap tree"
           fi
           status=0
-          tools/bootstrap_rustc_octagram.sh "${args[@]}" || status=$?
+          log=build/rustc-bootstrap.log
+          mkdir -p build
+          : > "$log"
+          # Output skrip ke file, bukan langsung ke pipe step: proses yatim tidak bisa
+          # lagi menahan step setelah skrip selesai.
+          tools/bootstrap_rustc_octagram.sh "${args[@]}" >> "$log" 2>&1 &
+          boot_pid=$!
+          tail -n +1 -f "$log" --pid="$boot_pid" &
+          tail_pid=$!
+          # Diagnostik: kalau 90 detik setelah x.py selesai skrip belum keluar, cetak pohon proses.
+          (
+            while kill -0 "$boot_pid" 2>/dev/null; do
+              sleep 30
+              if grep -q 'Build completed successfully' "$log" 2>/dev/null; then
+                sleep 60
+                if kill -0 "$boot_pid" 2>/dev/null; then
+                  echo "::group::DEBUG process tree 90s after x.py completed"
+                  ps -eo pid,ppid,pgid,etime,stat,wchan:24,args --forest
+                  echo "::endgroup::"
+                fi
+                break
+              fi
+            done
+          ) &
+          monitor_pid=$!
+          wait "$boot_pid" || status=$?
+          wait "$tail_pid" 2>/dev/null || true
+          wait "$monitor_pid" 2>/dev/null || true
           if [ "$status" -eq 75 ]; then
             echo "incomplete=true" >> "$GITHUB_OUTPUT"
             echo "::warning title=rustc bootstrap incomplete::Time budget ${TIME_BUDGET}m reached. The bootstrap tree is saved as a checkpoint; run this workflow again to continue from it."

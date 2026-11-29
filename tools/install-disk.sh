@@ -35,7 +35,7 @@ done
 [[ -n "$DISK" ]] || die "Usage: sudo $0 [--toolchain DIR] /dev/sdX [kernel-file]"
 [[ -b "$DISK" ]] || die "$DISK is not a block device."
 [[ -f "$KERNEL" ]] || die "Kernel not found: $KERNEL"
-DISK_TYPE="$(lsblk -dn -o TYPE "$DISK" | tr -d \"[:space:]\")"
+DISK_TYPE="$(lsblk -dn -o TYPE "$DISK" | tr -d '[:space:]')"
 [[ "$DISK_TYPE" == "disk" || "$DISK_TYPE" == "loop" ]] || die "Pass a whole disk or loop device, not a partition."
 for cmd in lsblk sgdisk partprobe mkfs.vfat mkfs.ext2 mount umount blkid; do
   command -v "$cmd" >/dev/null || die "Missing required command: $cmd"

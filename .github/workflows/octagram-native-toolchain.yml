@@ -65,6 +65,7 @@ on:
       - "tools/stage_octagram_toolchain.sh"
       - "tools/stage_rust_none_core.sh"
       - "tools/qemu_toolchain_disk_smoke_test.py"
+      - "tools/rust-none-core-smoke.rs"
       - "tools/stage_octagram_sysroot.py"
       - "tools/install-disk.sh"
       - "tools/check_octagram_runtime_probes.sh"
@@ -1055,10 +1056,12 @@ jobs:
             sleep 1
           done
           [[ -b "$root_partition" && -b "$efi_partition" ]]
-          sudo mount -o ro "$root_partition" "$mount_dir"
+          sudo mount "$root_partition" "$mount_dir"
           test -x "$mount_dir/toolchain/bin/rustc"
           test -x "$mount_dir/toolchain/bin/cargo"
           test -s "$mount_dir/toolchain/toolchain.json"
+          sudo install -m 0644 tools/rust-none-core-smoke.rs "$mount_dir/home/octagram/rust-none-core-smoke.rs"
+          sync
           sudo umount "$mount_dir"
           sudo mount -o ro "$efi_partition" "$mount_dir"
           test -s "$mount_dir/EFI/BOOT/BOOTX64.EFI"

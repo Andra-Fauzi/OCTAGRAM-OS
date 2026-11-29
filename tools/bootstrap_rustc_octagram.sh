@@ -906,38 +906,18 @@ build_pid=$!
 watcher=
 if [ "$budget_seconds" -gt 0 ]; then
     (
-        # The watchdog's sleep commands are child processes. When x.py finishes
-        # early, the parent terminates this subshell; without an EXIT trap the
-        # watchdog can remain blocked in wait for its timer and delay staging
-        # until the full time budget expires. Track and reap every timer child.
-        timer_pid=
-        cleanup_watchdog() {
-            if [ -n "$timer_pid" ]; then
-                kill "$timer_pid" 2>/dev/null || true
-                wait "$timer_pid" 2>/dev/null || true
-                timer_pid=
+        # Poll in short slices: exits by itself within ~5s of x.py ending and
+        # never leaves a long sleep holding the Actions log descriptors open.
+        deadline=$(( $(date +%s) + budget_seconds ))
+        while kill -0 "$build_pid" 2>/dev/null; do
+            if [ "$(date +%s)" -ge "$deadline" ]; then
+                break
             fi
-        }
-        trap 'cleanup_watchdog' 0
-        trap 'exit 0' HUP INT TERM
-
-        watchdog_sleep() {
-            sleep "$1" &
-            timer_pid=$!
-            sleep_status=0
-            wait "$timer_pid" || sleep_status=$?
-            timer_pid=
-            return "$sleep_status"
-        }
-
-        # A signal from the parent exits immediately; the EXIT trap above
-        # stops and reaps the long-running budget timer before this subshell
-        # releases its inherited GitHub Actions log descriptors.
-        watchdog_sleep "$budget_seconds" || exit 0
+            sleep 5
+        done
+        # x.py finished before the budget: nothing to stop.
+        kill -0 "$build_pid" 2>/dev/null || exit 0
         : > "$budget_marker"
-        # Escalate until the driver is gone: x.py can be stuck waiting on a
-        # cargo job that ignores SIGINT, and the job would then be killed at six
-        # hours with nothing checkpointed.
         for signal in INT TERM KILL; do
             printf '%s\n' "$signal" > "$stop_signal_file"
             build_tree_pids "$build_pid" > "$stop_pids_file"
@@ -949,7 +929,7 @@ if [ "$budget_seconds" -gt 0 ]; then
             esac
             waited=0
             while [ "$waited" -lt "$grace" ] && kill -0 "$build_pid" 2>/dev/null; do
-                watchdog_sleep 1 || exit 0
+                sleep 1
                 waited=$((waited + 1))
             done
             kill -0 "$build_pid" 2>/dev/null || exit 0
@@ -960,10 +940,7 @@ fi
 build_status=0
 wait "$build_pid" || build_status=$?
 if [ -n "$watcher" ]; then
-    # TERM is handled by the watchdog; its EXIT trap kills and waits for the
-    # outstanding sleep child so the CI step can proceed to staging at once.
-    kill -TERM "$watcher" 2>/dev/null || true
-    wait "$watcher" 2>/dev/null || true
+    wait "$watcher" 2>/dev/null || true   # exits by itself within ~5 seconds
 fi
 if [ -f "$stop_signal_file" ]; then
     read -r stop_signal < "$stop_signal_file" || stop_signal=

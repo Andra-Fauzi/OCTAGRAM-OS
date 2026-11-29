@@ -81,6 +81,22 @@ extern crate alloc;
 /// Injected by `build.rs`: source revision, dirty flag and build epoch. Printed
 /// first so a kernel image that is not the one just built is obvious.
 const BUILD_STAMP: &str = env!("OCTAGRAM_BUILD_STAMP");
+/// Emit a marker on QEMU debugcon port 0xE9 so CI can distinguish kernel
+/// entry from a firmware-only boot. Harmless on physical hardware.
+#[inline]
+fn qemu_debugcon(message: &str) {
+    for byte in message.bytes() {
+        unsafe {
+            asm!(
+                "out dx, al",
+                in("dx") 0xE9u16,
+                in("al") byte,
+                options(nomem, nostack, preserves_flags)
+            );
+        }
+    }
+}
+
 
 #[unsafe(no_mangle)]
 unsafe extern "C" fn kmain() -> ! {
@@ -124,6 +140,7 @@ unsafe extern "C" fn kmain() -> ! {
     // VFS chooses between an installed EXT2 root and the RAMFS rescue fallback.
     unsafe { drivers::initialize() };
     fs::init();
+    qemu_debugcon("OCTAGRAM_QEMU_BOOT_OK\n");
     network::restore_saved_lease();
 
     let lapic = arch::x86_64::apic::LAPIC

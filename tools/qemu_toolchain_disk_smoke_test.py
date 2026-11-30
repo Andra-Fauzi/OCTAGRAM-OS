@@ -13,6 +13,7 @@ SERIAL = os.environ.get("SERIAL", "/tmp/serial-toolchain.log")
 
 KEY_NAMES = {
     "/": "slash",
+    "=": "equal",
     "-": "minus",
     ".": "dot",
     "_": "shift-minus",
@@ -29,11 +30,15 @@ def serial_text() -> str:
         return ""
 
 
-def wait_for_prompt(timeout: int) -> bool:
+PROMPT = re.compile(r"octagram:[^\\n]*\\$ ")
+
+
+def wait_for_prompt(timeout: int, offset: int = 0) -> bool:
+    # The kernel keeps logging (USB hotplug, ...) after the prompt, so the
+    # serial log does not end with it; look for a prompt after `offset`.
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
-        output = serial_text().rstrip()
-        if "octagram:" in output and output.endswith("$"):
+        if PROMPT.search(serial_text()[offset:]):
             return True
         time.sleep(0.25)
     return False
@@ -119,7 +124,8 @@ def main() -> int:
                 print(f"TOOLCHAIN-{label.upper()}-FAIL: command did not exit successfully")
                 print(serial_text()[-6000:])
                 return 1
-            if not wait_for_prompt(30):
+            marker = serial_text().find("program exited with status 0", offset)
+            if marker < 0 or not wait_for_prompt(30, marker):
                 print(f"TOOLCHAIN-{label.upper()}-FAIL: shell prompt did not return")
                 print(serial_text()[-6000:])
                 return 1

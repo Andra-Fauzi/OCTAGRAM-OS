@@ -4,7 +4,7 @@ This repository will demonstrate how to set up a basic kernel in Rust using Limi
 
 ## Instalasi ke hard disk
 
-Untuk memasang dari dalam Live OCTAGRAM-OS, boot flashdisk lalu jalankan `installer` di shell. Lihat [panduan instalasi hard disk](docs/install-to-disk.md). Layout internal saat ini UEFI + GPT, EFI FAT32, dan root EXT2 pada SATA/AHCI; installer menghapus seluruh isi disk setelah konfirmasi eksplisit.
+Untuk memasang dari dalam Live OCTAGRAM-OS, boot flashdisk lalu jalankan `installer` di shell. Lihat [panduan instalasi hard disk](docs/install-to-disk.md). Layout internal saat ini UEFI + GPT, EFI FAT32, dan root EXT2 pada SATA/AHCI atau flashdisk USB mass storage; installer menghapus seluruh isi disk setelah konfirmasi eksplisit. Saat boot, root SATA selalu dicoba lebih dulu dan root USB dipakai hanya bila tidak ada root SATA bertanda.
 
 ## Kernel layout
 

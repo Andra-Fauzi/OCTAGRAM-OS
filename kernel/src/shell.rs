@@ -270,7 +270,7 @@ const HELP_ENTRIES: &[&str] = &[
     "dns <hostname>         resolve domain name to IPv4",
     "http <url>             make HTTP GET request (curl also works)",
     "ping <IPv4 | host>     send an ICMP echo request",
-    "installer [list] | <sata-device> INSTALL-OCTAGRAM-ERASE  install OCTAGRAM to SATA",
+    "installer [list] | <sata|usb-device> INSTALL-OCTAGRAM-ERASE  install OCTAGRAM to SATA or USB",
     "mount <device> <path> [fat32|ext2]  mount a filesystem read-write",
     "umount <path>          unmount a filesystem",
     "df                     list mounted filesystem roots",
@@ -1887,13 +1887,13 @@ fn run_mkimage_command(arguments: &str) {
     let two_slots = words.len() == 3 && words[2] == "ab";
     let (Some(device_name), Some(confirmation)) = (words.first().copied(), words.get(1).copied())
     else {
-        crate::println!("usage: mkimage <sata-device> MKIMAGE-ERASE [ab]");
+        crate::println!("usage: mkimage <sata|usb-device> MKIMAGE-ERASE [ab]");
         crate::println!("       mkimage file <absolute-path.img> <size-mib> [ab]");
         crate::println!("Builds and verifies a bootable GPT/FAT32/EXT2 image.");
         return;
     };
     if words.len() != 2 && !two_slots {
-        crate::println!("usage: mkimage <sata-device> MKIMAGE-ERASE [ab]");
+        crate::println!("usage: mkimage <sata|usb-device> MKIMAGE-ERASE [ab]");
         crate::println!("       mkimage file <absolute-path.img> <size-mib> [ab]");
         return;
     }
@@ -1902,8 +1902,10 @@ fn run_mkimage_command(arguments: &str) {
         crate::println!("rerun with mkimage {device_name} MKIMAGE-ERASE");
         return;
     }
-    if !device_name.starts_with("sata") {
-        crate::println!("mkimage: only internal SATA/AHCI devices (sataN) are supported");
+    if !block::is_install_target(device_name) {
+        crate::println!(
+            "mkimage: only internal SATA/AHCI (sataN) and USB mass-storage (usbN) devices are supported"
+        );
         return;
     }
     if crate::fs::persistent_root_device().as_deref() == Some(device_name) {

@@ -202,6 +202,13 @@ fn wants_read_cache(name: &str) -> bool {
     name.starts_with("sata")
 }
 
+/// Disks an installer may erase and write. Internal SATA/AHCI stays the default
+/// target, and USB mass storage is accepted so an installation can live on a
+/// flash drive. NVMe has no driver yet, so it is not offered.
+pub fn is_install_target(name: &str) -> bool {
+    name.starts_with("sata") || name.starts_with("usb")
+}
+
 static DEVICES: Mutex<Vec<BlockDeviceRef>> = Mutex::new(Vec::new());
 
 pub fn register(device: BlockDeviceRef) -> Result<(), BlockError> {

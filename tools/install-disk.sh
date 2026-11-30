@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Install OCTAGRAM-OS to a SATA disk or loop-backed disk image (UEFI/GPT + EXT2 root).
+# Install OCTAGRAM-OS to a SATA disk, a USB flash drive, or a loop-backed disk
+# image (UEFI/GPT + EXT2 root).
 # Usage: sudo ./tools/install-disk.sh [options] /dev/sdX|/dev/loopN [path/to/kernel]
 #   --toolchain DIR   install a bootstrapped native toolchain into /toolchain
 #                     (build/toolchain/octagram-toolchain from
@@ -47,8 +48,20 @@ done
 ((${#ROOT_LABEL} <= 16)) || die "ext2 label '$ROOT_LABEL' is longer than 16 characters."
 
 echo "TARGET DISK:"
-lsblk -o NAME,SIZE,MODEL,TYPE,MOUNTPOINTS "$DISK"
+lsblk -o NAME,SIZE,MODEL,TRAN,RM,TYPE,MOUNTPOINTS "$DISK"
 echo
+# The kernel looks for a persistent root on internal SATA first and falls back
+# to USB mass storage, so an installation on a flash drive only becomes '/' on
+# a machine without a SATA installation. Nothing here depends on that order;
+# the target may be either kind of disk.
+DISK_TRANSPORT="$(lsblk -dn -o TRAN "$DISK" | tr -d '[:space:]')"
+DISK_REMOVABLE="$(lsblk -dn -o RM "$DISK" | tr -d '[:space:]')"
+if [[ "$DISK_TRANSPORT" == "usb" || "$DISK_REMOVABLE" == "1" ]]; then
+  echo "USB flash drive detected ($DISK_TRANSPORT, removable=$DISK_REMOVABLE)."
+  echo "At boot the kernel prefers a SATA root; this USB root is used when no"
+  echo "SATA installation is present. Firmware must be able to boot this drive in UEFI mode."
+  echo
+fi
 echo "WARNING: ALL DATA ON $DISK WILL BE DESTROYED."
 read -r -p "Type exactly ERASE-$DISK to continue: " answer
 [[ "$answer" == "ERASE-$DISK" ]] || die "Confirmation did not match."
@@ -150,4 +163,5 @@ if [[ -n "$TOOLCHAIN" ]]; then
   echo "Native toolchain: installed into /toolchain (rustc, cargo)"
 fi
 echo "Select the disk's UEFI entry in firmware boot menu."
-echo "Note: current kernel auto-detects SATA/AHCI disks only; NVMe is not supported yet."
+echo "Note: the kernel mounts a persistent root from SATA/AHCI first and falls"
+echo "back to a USB mass-storage root; NVMe is not supported yet."

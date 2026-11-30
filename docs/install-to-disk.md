@@ -1,7 +1,8 @@
 # Instalasi OCTAGRAM-OS ke hard disk
 
 OCTAGRAM-OS menyediakan dua jalur instalasi untuk perangkat x86_64 dengan
-controller SATA yang berjalan dalam mode AHCI. Jalur yang disarankan adalah
+controller SATA yang berjalan dalam mode AHCI, atau ke flashdisk USB mass
+storage. Jalur yang disarankan adalah
 menjalankan installer **dari dalam Live OCTAGRAM-OS**, langsung dari flashdisk.
 Tidak perlu keluar ke Linux/WSL pada laptop target.
 
@@ -38,14 +39,15 @@ atau:
 installer list
 ```
 
-Shell menampilkan nama device, kapasitas, dan status perlindungan. Untuk saat
-ini hanya disk internal yang terdeteksi sebagai `sataN` (SATA/AHCI) yang dapat
-dipilih. Perangkat USB tidak ditawarkan sebagai target. Disk yang menjalankan
-root terpasang dan disk yang identitasnya cocok dengan sumber kernel Limine
-ditolak sebagai target. Jika firmware/bootloader tidak memberi identitas disk
-sumber, installer menolak operasi hapus demi mencegah flashdisk Live terhapus.
+Shell menampilkan nama device, kapasitas, dan status perlindungan. Disk internal
+muncul sebagai `sataN` (SATA/AHCI) dan flashdisk USB mass storage sebagai
+`usbN`; keduanya dapat dipilih sebagai target. Disk yang sedang menjadi root dan
+disk yang identitasnya cocok dengan sumber kernel Limine ditolak sebagai target.
+Jika firmware/bootloader tidak memberi identitas disk sumber, installer menolak
+operasi hapus demi mencegah flashdisk Live terhapus. Target minimal 8 GiB agar
+partisi root EXT2 (minimal 4 GiB) tetap muat.
 
-### 3. Instal ke disk internal
+### 3. Instal ke disk internal atau flashdisk USB
 
 Contoh bila disk internal ditampilkan sebagai `sata0`:
 
@@ -53,9 +55,15 @@ Contoh bila disk internal ditampilkan sebagai `sata0`:
 installer sata0 INSTALL-OCTAGRAM-ERASE
 ```
 
-Perintah ini **menghapus seluruh tabel partisi dan data pada sata0**. Pastikan
-nama device dan kapasitasnya benar sebelum menjalankan konfirmasi. Jangan pilih
-disk Windows, disk data, atau flashdisk Live.
+Untuk memasang ke flashdisk USB yang terdeteksi sebagai `usb1`:
+
+```text
+installer usb1 INSTALL-OCTAGRAM-ERASE
+```
+
+Perintah ini **menghapus seluruh tabel partisi dan data pada disk tersebut**.
+Pastikan nama device dan kapasitasnya benar sebelum menjalankan konfirmasi.
+Jangan pilih disk Windows, disk data, atau flashdisk Live.
 
 Installer akan membuat layout:
 
@@ -73,22 +81,27 @@ sudah tersimpan.
 Setelah pesan `OCTAGRAM-OS installation completed` muncul, lakukan shutdown
 atau restart.
 
-### 4. Boot dari hard disk
+### 4. Boot dari disk hasil instalasi
 
 1. Restart laptop.
 2. Lepaskan flashdisk Live.
 3. Buka firmware boot menu.
-4. Pastikan UEFI aktif dan pilih disk OCTAGRAM.
+4. Pastikan UEFI aktif dan pilih disk OCTAGRAM (internal atau USB).
 
-Di log kernel, instalasi sukses harus menampilkan pesan berikut:
+Di log kernel, instalasi sukses pada SATA menampilkan:
 
 ```text
 [rootfs] persistent EXT2 root selected from sata0p2
 ```
 
+Sedangkan instalasi pada flashdisk USB menampilkan `usb0p2`. Kernel selalu
+memeriksa SATA lebih dulu; root USB dipakai hanya bila tidak ada root SATA yang
+bertanda `/etc/octagram-root`. Jadi bila mesin juga punya instalasi internal,
+instalasi internal yang boot, bukan flashdisk.
+
 Jika muncul `using volatile RAMFS`, sistem belum menggunakan root permanen.
-Periksa apakah disk terdeteksi sebagai `sataN`, controller berjalan dalam mode
-AHCI, GPT dapat dibaca, dan marker root tersedia.
+Periksa apakah disk terdeteksi sebagai `sataN`/`usbN`, controller berjalan dalam
+mode AHCI, GPT dapat dibaca, dan marker root tersedia.
 
 ### 5. Verifikasi persistensi
 
@@ -135,16 +148,22 @@ menolak binary non-ELF atau `std` host yang hilang dan menulis
 `/toolchain/toolchain.json` (commit Rust, versi LLVM, ukuran binary). Ringkasan
 pemakaiannya juga tersedia di guest sebagai `/home/octagram/RUST.md`.
 
-Ganti `/dev/sdX` dengan **whole disk** yang benar, bukan partisi. Script host
-membuat ESP FAT32 dan root EXT2. Kernel mendeteksi marker root EXT2 tersebut.
+Ganti `/dev/sdX` dengan **whole disk** yang benar, bukan partisi; device itu
+boleh disk SATA maupun flashdisk USB (script menandai bila targetnya USB).
+Script host membuat ESP FAT32 dan root EXT2, dan kernel mendeteksi marker root
+EXT2 tersebut. Karena kernel memilih SATA lebih dulu, root pada flashdisk USB
+hanya dipakai bila tidak ada root SATA bertanda pada mesin tersebut.
 
 Jalur host memerlukan Linux/WSL; jalur A tidak.
 
 ## Batasan saat ini
 
-- **SATA/AHCI saja.** Driver NVMe belum tersedia. Banyak laptop modern memakai
-  SSD NVMe; disk yang tidak muncul di perintah `devices` belum bisa dipasang
-  oleh installer internal.
+- **SATA/AHCI dan USB mass storage (BOT) saja.** Driver NVMe dan UASP belum
+  tersedia. Banyak laptop modern memakai SSD NVMe; disk yang tidak muncul di
+  perintah `devices` belum bisa dipasang oleh installer internal.
+- **SATA tetap prioritas.** Root pada flashdisk USB hanya dipakai bila tidak ada
+  root SATA bertanda; belum ada opsi boot untuk memaksa root USB saat SATA juga
+  berisi instalasi.
 - **UEFI saja** untuk layout installer internal. Instalasi BIOS/Legacy belum
   disediakan.
 - Root filesystem internal menggunakan EXT2 dengan blok 4 KiB, inode 128 byte,

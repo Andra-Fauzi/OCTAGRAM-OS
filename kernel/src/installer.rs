@@ -1,7 +1,8 @@
 //! In-kernel installer used from the OCTAGRAM Live shell.
 //!
 //! Run installer to list target disks, then use the explicit destructive
-//! confirmation: installer sata0 INSTALL-OCTAGRAM-ERASE.
+//! confirmation: installer sata0 INSTALL-OCTAGRAM-ERASE (or usb0 for a flash
+//! drive). Internal SATA/AHCI disks and USB mass-storage disks are accepted.
 
 use alloc::format;
 use alloc::string::String;
@@ -24,8 +25,8 @@ pub fn run(arguments: &str) {
     let Some(device_name) = parts.next() else {
         print_devices();
         crate::println!("");
-        crate::println!("Usage: installer <sata-device> {CONFIRMATION}");
-        crate::println!("This erases the selected SATA disk and installs OCTAGRAM-OS.");
+        crate::println!("Usage: installer <sata|usb-device> {CONFIRMATION}");
+        crate::println!("This erases the selected SATA or USB disk and installs OCTAGRAM-OS.");
         return;
     };
 
@@ -49,7 +50,7 @@ pub fn run(arguments: &str) {
         Ok(()) => {
             crate::println!("");
             crate::println!("OCTAGRAM-OS installation completed.");
-            crate::println!("Restart, remove the Live USB, and select the internal disk in UEFI.");
+            crate::println!("Restart, remove the Live medium, and select the installed disk in UEFI.");
             crate::println!("The first boot will populate built-in files on the persistent root.");
         }
         Err(error) => crate::println!("installer: {error}"),
@@ -61,7 +62,7 @@ fn print_devices() {
     let mut found = false;
     for info in block::list() {
         let gib_tenths = (info.sectors as u128 * 512 * 10) / (1024 * 1024 * 1024);
-        let target = info.name.starts_with("sata");
+        let target = block::is_install_target(&info.name);
         let root = crate::fs::persistent_root_device()
             .is_some_and(|current| current == info.name);
         let source = block::get(&info.name)
@@ -87,12 +88,14 @@ fn print_devices() {
     if !found {
         crate::println!("  no block devices detected");
     }
-    crate::println!("Only internal SATA/AHCI disks are accepted by this installer.");
+    crate::println!("Accepted targets: internal SATA/AHCI (sataN) and USB mass storage (usbN).");
 }
 
 fn install_to_disk(device_name: &str) -> Result<(), String> {
-    if !device_name.starts_with("sata") {
-        return Err(String::from("only internal SATA/AHCI devices (sataN) are supported"));
+    if !block::is_install_target(device_name) {
+        return Err(String::from(
+            "only internal SATA/AHCI (sataN) and USB mass-storage (usbN) devices are supported",
+        ));
     }
 
     if crate::fs::persistent_root_device().as_deref() == Some(device_name) {
@@ -126,8 +129,10 @@ fn install_to_disk(device_name: &str) -> Result<(), String> {
     }
 
     let size_bytes = device.sector_count() as u128 * 512;
-    if size_bytes < 16 * 1024 * 1024 * 1024u128 {
-        return Err(String::from("target disk must be at least 16 GiB"));
+    // 8 GiB leaves room for the 512 MiB ESP and the 4 GiB minimum EXT2 root,
+    // so ordinary 8/16/32 GB USB flash drives can be installation targets.
+    if size_bytes < 8 * 1024 * 1024 * 1024u128 {
+        return Err(String::from("target disk must be at least 8 GiB"));
     }
     let gib_tenths = size_bytes * 10 / (1024 * 1024 * 1024);
     crate::println!(

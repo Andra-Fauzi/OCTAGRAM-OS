@@ -830,9 +830,19 @@ pub fn persistent_root_device() -> Option<String> {
     PERSISTENT_ROOT_DEVICE.get().cloned()
 }
 
-/// Select a marked EXT2 or FAT32 root partition from an internal SATA disk.
-/// USB devices are excluded so the Live installer flash drive can never become
-/// the installed root by accident.
+/// Disk-name prefixes that may hold the persistent root, most preferred first.
+/// Internal SATA stays first, so a USB flash drive can never shadow an internal
+/// installation; USB is the fallback that lets a system installed on a USB disk
+/// boot from its own persistent root.
+const ROOT_DISK_PREFIXES: [&str; 2] = ["sata", "usb"];
+
+/// Select a marked EXT2 or FAT32 root partition. Each prefix in
+/// `ROOT_DISK_PREFIXES` is scanned in order, so the internal SATA installation
+/// wins by default and a USB root is used only when no SATA root exists (for
+/// example on a machine booted from an installed USB flash drive).
+///
+/// A device without the `/etc/octagram-root` marker is ignored, which keeps the
+/// Live installer flash drive from becoming the root by accident.
 fn discover_persistent_root() -> Option<(String, Box<dyn FileSystem>)> {
     let requested_slot = crate::boot_slot();
     if let Some(slot) = requested_slot {
@@ -841,9 +851,22 @@ fn discover_persistent_root() -> Option<(String, Box<dyn FileSystem>)> {
             if slot == 2 { "B" } else { "A" }
         );
     }
+    for prefix in ROOT_DISK_PREFIXES {
+        if let Some(root) = scan_root_partitions(prefix, requested_slot) {
+            return Some(root);
+        }
+    }
+    None
+}
+
+/// Scan the disks whose name starts with `disk_prefix` for a marked root.
+fn scan_root_partitions(
+    disk_prefix: &str,
+    requested_slot: Option<u8>,
+) -> Option<(String, Box<dyn FileSystem>)> {
     let mut fallback: Option<(String, String, Box<dyn FileSystem>)> = None;
     for info in block::list() {
-        if !info.name.starts_with("sata") {
+        if !info.name.starts_with(disk_prefix) {
             continue;
         }
         let Some(device) = block::get(&info.name) else {
@@ -979,7 +1002,8 @@ fn ensure_root_directory(root: &mut dyn FileSystem, path: &str) {
 }
 
 /// Initialize the global VFS. A marked EXT2 or FAT32 partition on an internal
-/// SATA disk becomes '/'; RAMFS remains as a development/rescue fallback.
+/// SATA disk (or, as a fallback, a USB mass-storage disk) becomes '/'; RAMFS
+/// remains as a development/rescue fallback.
 pub fn init() {
     let persistent_root = discover_persistent_root();
     GLOBAL_VFS.call_once(|| {
@@ -988,7 +1012,7 @@ pub fn init() {
             Some((_device_name, filesystem)) => filesystem,
             None => {
                 crate::println!(
-                    "[rootfs] WARNING: no installed SATA root found; using volatile RAMFS"
+                    "[rootfs] WARNING: no installed SATA or USB root found; using volatile RAMFS"
                 );
                 Box::new(RamFs::new())
             }

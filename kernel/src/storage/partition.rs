@@ -231,7 +231,7 @@ pub fn create_octagram_gpt_with_progress(
 /// root partition) with caller-selected minimum sizes.
 ///
 /// This variant exists for the native image builder, which constructs smaller
-/// images than the 16 GiB minimum the destructive installer enforces. The
+/// images than the 8 GiB minimum the destructive installer enforces. The
 /// resulting layout is byte-for-byte the same format as
 /// [`create_octagram_gpt_with_progress`].
 pub fn create_octagram_gpt_with_layout(

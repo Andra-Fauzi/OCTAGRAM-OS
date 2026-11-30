@@ -6,10 +6,20 @@ from __future__ import annotations
 import os
 import re
 import socket
+import sys
 import time
 
 MONITOR = os.environ.get("MON", "/tmp/mon-toolchain.sock")
 SERIAL = os.environ.get("SERIAL", "/tmp/serial-toolchain.log")
+
+# The runner emulates the guest in software (TCG). Streaming a ~140 MiB static
+# rustc off the emulated SATA disk and running it is slow there, so each guest
+# command gets a generous budget; a hung guest is told apart from a slow one by
+# the heartbeat lines and the CPU snapshot printed on failure.
+BOOT_TIMEOUT = int(os.environ.get("OCTAGRAM_BOOT_TIMEOUT", "240"))
+EXEC_TIMEOUT = int(os.environ.get("OCTAGRAM_EXEC_TIMEOUT", "900"))
+HEARTBEAT_SECONDS = 30
+FAIL_TAIL_CHARS = 12000
 
 KEY_NAMES = {
     "/": "slash",
@@ -33,33 +43,73 @@ def serial_text() -> str:
 PROMPT = re.compile(r"octagram:[^\n]*\$ ")
 
 
+class Progress:
+    """Tracks whether the guest is still writing to the serial console."""
+
+    def __init__(self) -> None:
+        self.size = 0
+        self.last_change = time.monotonic()
+
+    def update(self, size: int) -> None:
+        if size != self.size:
+            self.size = size
+            self.last_change = time.monotonic()
+
+    def silent_for(self) -> float:
+        return time.monotonic() - self.last_change
+
+
+PROGRESS = Progress()
+
+
+def last_line(text: str) -> str:
+    for line in reversed(text.splitlines()):
+        if line.strip():
+            return line.strip()[:160]
+    return "<no output>"
+
+
+def wait_until(check, offset: int, timeout: int, label: str) -> bool:
+    """Poll the serial log until check(text_after_offset) holds or time runs out.
+
+    A heartbeat is printed every HEARTBEAT_SECONDS so the CI log shows whether
+    the guest is slow (serial still growing) or stuck (serial silent).
+    """
+    start = time.monotonic()
+    deadline = start + timeout
+    next_beat = start + HEARTBEAT_SECONDS
+    while True:
+        full = serial_text()
+        PROGRESS.update(len(full))
+        text = full[offset:]
+        if check(text):
+            return True
+        now = time.monotonic()
+        if now >= deadline:
+            return False
+        if now >= next_beat:
+            print(
+                f"[smoke] waiting for {label}: {int(now - start)}s/{timeout}s, "
+                f"+{len(text)} serial chars, quiet {int(PROGRESS.silent_for())}s, "
+                f"last: {last_line(text)}",
+                flush=True,
+            )
+            next_beat += HEARTBEAT_SECONDS
+        time.sleep(0.25)
+
+
 def wait_for_prompt(timeout: int, offset: int = 0) -> bool:
     # The kernel keeps logging (USB hotplug, ...) after the prompt, so the
     # serial log does not end with it; look for a prompt after `offset`.
-    deadline = time.monotonic() + timeout
-    while time.monotonic() < deadline:
-        if PROMPT.search(serial_text()[offset:]):
-            return True
-        time.sleep(0.25)
-    return False
+    return wait_until(lambda text: PROMPT.search(text) is not None, offset, timeout, "shell prompt")
 
 
 def wait_for_pattern(pattern: re.Pattern[str], offset: int, timeout: int) -> bool:
-    deadline = time.monotonic() + timeout
-    while time.monotonic() < deadline:
-        if pattern.search(serial_text()[offset:]):
-            return True
-        time.sleep(0.25)
-    return False
+    return wait_until(lambda text: pattern.search(text) is not None, offset, timeout, f"/{pattern.pattern}/")
 
 
 def wait_for_text(value: str, offset: int, timeout: int) -> bool:
-    deadline = time.monotonic() + timeout
-    while time.monotonic() < deadline:
-        if value in serial_text()[offset:]:
-            return True
-        time.sleep(0.25)
-    return False
+    return wait_until(lambda text: value in text, offset, timeout, repr(value))
 
 
 def connect_monitor() -> socket.socket:
@@ -90,10 +140,71 @@ def send_line(monitor: socket.socket, command: str) -> None:
     time.sleep(0.5)
 
 
+
+ANSI = re.compile(r"\x1b\[[0-9;?]*[A-Za-z]")
+
+
+def monitor_command(monitor: socket.socket, command: str) -> str:
+    """Run one QEMU monitor command and return its text output."""
+    monitor.settimeout(0.5)
+    try:
+        while monitor.recv(65536):
+            pass
+    except OSError:
+        pass
+    try:
+        monitor.sendall(command.encode("ascii") + b"\n")
+    except OSError as error:
+        return f"<monitor write failed: {error}>"
+    chunks: list[bytes] = []
+    try:
+        while True:
+            data = monitor.recv(65536)
+            if not data:
+                break
+            chunks.append(data)
+    except OSError:
+        pass
+    text = b"".join(chunks).decode("utf-8", errors="replace").replace("\r", "")
+    return ANSI.sub("", text).strip()
+
+
+def guest_snapshot(monitor: socket.socket) -> None:
+    """Print what the guest CPU is doing, to separate a hang from slow progress."""
+    print("---- guest CPU snapshot (QEMU monitor) ----")
+    print(monitor_command(monitor, "info cpus")[:1500])
+    addresses = []
+    for sample in range(3):
+        registers = monitor_command(monitor, "info registers")
+        match = re.search(r"RIP=([0-9a-f]+)", registers)
+        addresses.append(match.group(1) if match else "?")
+        if sample == 0:
+            print(registers[:2500])
+        time.sleep(1)
+    print(f"RIP samples 1s apart: {', '.join(addresses)}")
+    if len(set(addresses)) == 1 and addresses[0] != "?":
+        print("verdict: the CPU stays at one address (halted/idle wait or a tight loop).")
+    else:
+        print("verdict: the CPU keeps moving, so the guest is busy rather than deadlocked.")
+    print("-------------------------------------------")
+
+
+def report_failure(monitor: socket.socket | None, label: str, message: str) -> None:
+    print(f"TOOLCHAIN-{label.upper()}-FAIL: {message}")
+    print(f"[smoke] serial quiet for {int(PROGRESS.silent_for())}s at failure time")
+    if monitor is not None:
+        guest_snapshot(monitor)
+    print(f"---- last {FAIL_TAIL_CHARS} serial characters ----")
+    print(serial_text()[-FAIL_TAIL_CHARS:])
+
+
 def main() -> int:
-    if not wait_for_prompt(240):
-        print("TOOLCHAIN-BOOT-FAIL: shell prompt never appeared; SATA/EXT2 root may not have mounted")
-        print(serial_text()[-6000:])
+    if not wait_for_prompt(BOOT_TIMEOUT):
+        report_failure(
+            None,
+            "boot",
+            "shell prompt never appeared; SATA/EXT2 root may not have mounted",
+        )
         return 1
 
     try:
@@ -114,23 +225,26 @@ def main() -> int:
             ),
         )
         for command, version_pattern, label in tests:
+            started = time.monotonic()
             offset = len(serial_text())
+            print(f"[smoke] running: {command}", flush=True)
             send_line(monitor, command)
-            if version_pattern is not None and not wait_for_pattern(version_pattern, offset, 180):
-                print(f"TOOLCHAIN-{label.upper()}-FAIL: expected compiler output not observed")
-                print(serial_text()[-6000:])
+            if version_pattern is not None and not wait_for_pattern(
+                version_pattern, offset, EXEC_TIMEOUT
+            ):
+                report_failure(
+                    monitor, label, f"expected compiler output not observed within {EXEC_TIMEOUT}s"
+                )
                 return 1
-            if not wait_for_text("program exited with status 0", offset, 180):
-                print(f"TOOLCHAIN-{label.upper()}-FAIL: command did not exit successfully")
-                print(serial_text()[-6000:])
+            if not wait_for_text("program exited with status 0", offset, EXEC_TIMEOUT):
+                report_failure(monitor, label, "command did not exit successfully")
                 return 1
             marker = serial_text().find("program exited with status 0", offset)
             if marker < 0 or not wait_for_prompt(30, marker):
-                print(f"TOOLCHAIN-{label.upper()}-FAIL: shell prompt did not return")
-                print(serial_text()[-6000:])
+                report_failure(monitor, label, "shell prompt did not return")
                 return 1
             suffix = "COMPILE" if label == "none-core" else "VERSION"
-            print(f"TOOLCHAIN-{label.upper()}-{suffix}-PASS")
+            print(f"TOOLCHAIN-{label.upper()}-{suffix}-PASS ({time.monotonic() - started:.0f}s)")
 
         print("OCTAGRAM-TOOLCHAIN-DISK-QEMU-PASS")
         return 0
@@ -139,4 +253,4 @@ def main() -> int:
 
 
 if __name__ == "__main__":
-    raise SystemExit(main())
+    sys.exit(main())

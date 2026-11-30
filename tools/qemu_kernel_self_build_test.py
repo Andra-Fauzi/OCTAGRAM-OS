@@ -20,6 +20,14 @@ Environment:
     SERIAL              QEMU serial log (default /tmp/serial-self-build.log)
     OCTAGRAM_BOOT_TIMEOUT   seconds to wait for the shell prompt (default 300)
     OCTAGRAM_EXEC_TIMEOUT   seconds to wait for cargo (default 3600)
+    OCTAGRAM_SELF_BUILD_IMAGE_DEVICE
+                            also write the built kernel into a bootable image
+                            on this disk (e.g. sata1) for the second phase
+    OCTAGRAM_IMAGE_TIMEOUT  seconds to wait for mkimage (default 3600)
+    OCTAGRAM_COPY_TIMEOUT   seconds to wait for the kernel copy (default 1800)
+    OCTAGRAM_SELF_BUILD_KERNEL_MAX_MIB
+                            largest kernel the 80 MiB image ESP accepts
+                            (default 76)
 """
 
 from __future__ import annotations
@@ -42,6 +50,14 @@ BUILD_DIR = os.environ.get("OCTAGRAM_SELF_BUILD_DIR", "/opt/octagram-self-build"
 KERNEL_DIR = BUILD_DIR + "/kernel"
 CORE_MANIFEST = KERNEL_DIR + "/Cargo.toml"
 KERNEL_ELF = KERNEL_DIR + "/target/x86_64-unknown-none/debug/octagram-kernel"
+
+# When set, the harness also builds a bootable image on this disk and replaces
+# its ESP kernel with the one the guest just built.
+IMAGE_DEVICE = os.environ.get("OCTAGRAM_SELF_BUILD_IMAGE_DEVICE", "")
+IMAGE_TIMEOUT = int(os.environ.get("OCTAGRAM_IMAGE_TIMEOUT", "3600"))
+COPY_TIMEOUT = int(os.environ.get("OCTAGRAM_COPY_TIMEOUT", "1800"))
+# mkimage's ESP is 80 MiB; leave room for the loader, config and manifest.
+KERNEL_MAX_MIB = int(os.environ.get("OCTAGRAM_SELF_BUILD_KERNEL_MAX_MIB", "76"))
 
 PROMPT = re.compile(r"octagram:[^\n]*\$ ")
 EXIT_STATUS = re.compile(r"program exited with status (\d+)")
@@ -195,7 +211,84 @@ def main() -> int:
         if match is None or int(match.group(1)) == 0:
             return fail(f"kernel ELF is empty: {stat_line.strip()}")
 
+        kernel_size = int(match.group(1))
         print(f"KERNEL-SELF-BUILD-ARTIFACT: {stat_line.strip()}")
+
+        if IMAGE_DEVICE:
+            limit = KERNEL_MAX_MIB * 1024 * 1024
+            if kernel_size > limit:
+                return fail(
+                    f"the built kernel is {kernel_size} bytes, larger than the "
+                    f"{KERNEL_MAX_MIB} MiB image ESP can hold"
+                )
+
+            def run(
+                command: str, marker: str | None, timeout: int, label: str
+            ) -> tuple[bool, int]:
+                offset = len(serial_text())
+                send_line(monitor, command)
+                if marker is not None and not wait_until(
+                    lambda text: marker in text, offset, timeout, label
+                ):
+                    return False, offset
+                # Long commands print their marker before the prompt returns,
+                # and the prompt itself can take as long as the command.
+                if not wait_for_prompt(offset, timeout):
+                    return False, offset
+                return True, offset
+
+            ok, _ = run(
+                f"mkimage {IMAGE_DEVICE} MKIMAGE-ERASE",
+                f"Image read-back verification passed: {IMAGE_DEVICE}",
+                IMAGE_TIMEOUT,
+                "mkimage",
+            )
+            if not ok:
+                return fail(f"mkimage on {IMAGE_DEVICE} failed")
+            ok, _ = run(
+                f"mount {IMAGE_DEVICE}p1 /mnt fat32",
+                f"mounted {IMAGE_DEVICE}p1 at /mnt (FAT32, read-write)",
+                120,
+                "mount ESP",
+            )
+            if not ok:
+                return fail("mounting the new image ESP failed")
+            # Replace the running kernel that mkimage copied with the one this
+            # guest built; FAT32 write does not shrink an existing file.
+            ok, _ = run("rm /mnt/boot/kernel", None, 120, "remove old kernel")
+            if not ok:
+                return fail("could not remove the old kernel from the image ESP")
+            ok, offset = run(
+                f"cp {KERNEL_ELF} /mnt/boot/kernel", None, COPY_TIMEOUT, "copy kernel"
+            )
+            if not ok:
+                return fail("copying the built kernel into the image ESP failed")
+
+            offset = len(serial_text())
+            send_line(monitor, "stat /mnt/boot/kernel")
+            if not wait_until(
+                lambda text: "/mnt/boot/kernel" in text, offset, 60, "image kernel stat"
+            ):
+                return fail("the copied kernel is missing from the image ESP")
+            image_line = next(
+                line
+                for line in serial_text()[offset:].splitlines()
+                if "/mnt/boot/kernel" in line
+            )
+            image_match = re.search(r"(\d+) bytes", image_line)
+            if image_match is None or int(image_match.group(1)) != kernel_size:
+                return fail(f"copied kernel size mismatch: {image_line.strip()}")
+            if not wait_for_prompt(offset, 60):
+                return fail("prompt did not return after checking the image kernel")
+
+            ok, _ = run("umount /mnt", "unmounted /mnt", 120, "unmount ESP")
+            if not ok:
+                return fail("unmounting the new image ESP failed")
+            print(
+                f"SELF-BUILD-IMAGE-READY: {IMAGE_DEVICE} carries the guest-built "
+                f"kernel ({kernel_size} bytes)"
+            )
+
         print("OCTAGRAM-KERNEL-SELF-BUILD-QEMU-PASS")
         return 0
     finally:

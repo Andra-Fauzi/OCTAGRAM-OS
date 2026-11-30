@@ -68,6 +68,7 @@ on:
       - "tools/qemu_toolchain_disk_smoke_test.py"
       - "tools/qemu_root_selection_test.py"
       - "tools/qemu_kernel_self_build_test.py"
+      - "tools/qemu_self_built_image_boot_test.py"
       - "tools/rust-none-core-smoke.rs"
       - "tools/stage_octagram_sysroot.py"
       - "tools/install-disk.sh"
@@ -119,6 +120,7 @@ on:
       - "tools/qemu_toolchain_disk_smoke_test.py"
       - "tools/qemu_root_selection_test.py"
       - "tools/qemu_kernel_self_build_test.py"
+      - "tools/qemu_self_built_image_boot_test.py"
       - "tools/rust-none-core-smoke.rs"
       - "tools/stage_octagram_sysroot.py"
       - "tools/install-disk.sh"
@@ -216,6 +218,7 @@ jobs:
           python3 -m py_compile tools/qemu_toolchain_disk_smoke_test.py
           python3 -m py_compile tools/qemu_root_selection_test.py
           python3 -m py_compile tools/qemu_kernel_self_build_test.py
+          python3 -m py_compile tools/qemu_self_built_image_boot_test.py
           python3 tools/patch_rust_llvm_octagram.py --self-test
           python3 -m py_compile tools/patch_openssl_src_octagram.py
           python3 tools/patch_openssl_src_octagram.py --self-test
@@ -930,7 +933,7 @@ jobs:
       (github.event_name == 'push' ||
        (github.event_name == 'workflow_dispatch' && (inputs.rustc_mode || 'full') == 'full'))
     runs-on: ubuntu-latest
-    timeout-minutes: 120
+    timeout-minutes: 240
     env:
       OCTAGRAM_RUST_TOOLCHAIN: nightly-2026-11-23
       IMAGE: octagram-toolchain-disk.img
@@ -1183,10 +1186,12 @@ jobs:
           }
           echo "QEMU-DISK-BOOT-AND-TOOLCHAIN-PASS"
 
-      - name: Build the kernel from source in the guest (M5 gate)
+      - name: Build the kernel and a bootable image in the guest (M5 gate)
         # M5 gate. The staged tree has no build script and the kernel has no
         # proc-macro dependency, so rustc only needs /toolchain/bin/ld plus the
-        # cached core for x86_64-unknown-none to produce the kernel ELF.
+        # cached core for x86_64-unknown-none to produce the kernel ELF. The
+        # guest then writes a bootable image on the second disk and replaces
+        # its ESP kernel with that ELF, which the next step boots.
         shell: bash
         run: |
           set -Eeuo pipefail
@@ -1197,6 +1202,8 @@ jobs:
           cp "$vars_template" "$RUNNER_TEMP/OVMF_VARS-self-build.fd"
           serial_log="$RUNNER_TEMP/octagram-self-build-serial.log"
           monitor_socket="$RUNNER_TEMP/octagram-self-build-monitor.sock"
+          self_built_image="$RUNNER_TEMP/octagram-self-built.img"
+          truncate -s 2G "$self_built_image"
           qemu-system-x86_64 \
             -machine q35 -m 4G -display none \
             -no-reboot -no-shutdown \
@@ -1205,6 +1212,8 @@ jobs:
             -device ich9-ahci,id=ahci \
             -drive if=none,id=osdisk,format=raw,file="$IMAGE" \
             -device ide-hd,drive=osdisk,bus=ahci.0 \
+            -drive if=none,id=selfdisk,format=raw,file="$self_built_image" \
+            -device ide-hd,drive=selfdisk,bus=ahci.1 \
             -serial "file:$serial_log" \
             -monitor "unix:$monitor_socket,server,nowait" \
             >/tmp/qemu-self-build.stderr 2>&1 &
@@ -1215,12 +1224,46 @@ jobs:
           }
           trap cleanup_qemu EXIT
           if ! MON="$monitor_socket" SERIAL="$serial_log" \
+               OCTAGRAM_SELF_BUILD_IMAGE_DEVICE=sata1 \
                python3 tools/qemu_kernel_self_build_test.py; then
             echo "QEMU stderr:"
             cat /tmp/qemu-self-build.stderr 2>/dev/null || true
             exit 1
           fi
           echo "QEMU-KERNEL-SELF-BUILD-PASS"
+
+      - name: Boot the kernel image built by the guest
+        shell: bash
+        run: |
+          set -Eeuo pipefail
+          self_built_image="$RUNNER_TEMP/octagram-self-built.img"
+          test -s "$self_built_image" || { echo "guest-built image missing"; exit 1; }
+          code="$(find /usr/share/OVMF -maxdepth 1 -type f \( -name 'OVMF_CODE_4M.fd' -o -name 'OVMF_CODE.fd' \) -print -quit)"
+          vars_template="$(find /usr/share/OVMF -maxdepth 1 -type f \( -name 'OVMF_VARS_4M.fd' -o -name 'OVMF_VARS.fd' \) -print -quit)"
+          cp "$vars_template" "$RUNNER_TEMP/OVMF_VARS-self-boot.fd"
+          serial_log="$RUNNER_TEMP/octagram-self-built-boot-serial.log"
+          qemu-system-x86_64 \
+            -machine q35 -m 4G -display none \
+            -no-reboot -no-shutdown \
+            -drive if=pflash,unit=0,format=raw,readonly=on,file="$code" \
+            -drive if=pflash,unit=1,format=raw,file="$RUNNER_TEMP/OVMF_VARS-self-boot.fd" \
+            -device ich9-ahci,id=ahci \
+            -drive if=none,id=bootdisk,format=raw,file="$self_built_image" \
+            -device ide-hd,drive=bootdisk,bus=ahci.0 \
+            -serial "file:$serial_log" \
+            >/tmp/qemu-self-boot.stderr 2>&1 &
+          qemu_pid=$!
+          cleanup_qemu() {
+            kill "$qemu_pid" 2>/dev/null || true
+            wait "$qemu_pid" 2>/dev/null || true
+          }
+          trap cleanup_qemu EXIT
+          if ! SERIAL="$serial_log" python3 tools/qemu_self_built_image_boot_test.py; then
+            echo "QEMU stderr:"
+            cat /tmp/qemu-self-boot.stderr 2>/dev/null || true
+            exit 1
+          fi
+          echo "QEMU-SELF-BUILT-IMAGE-BOOT-PASS"
 
       - name: Boot from USB storage and check SATA-first root selection
         shell: bash

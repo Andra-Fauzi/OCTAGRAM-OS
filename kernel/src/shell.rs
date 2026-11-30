@@ -19,6 +19,9 @@ use crate::storage::{
 const MAX_COMMAND_LENGTH: usize = 256;
 const MAX_FILE_OPERATION: usize = 64 * 1024;
 const MAX_TOOLCHAIN_FILE: usize = 4 * 1024 * 1024;
+// `cp` streams in this many bytes at a time; large enough that a multi-megabyte
+// kernel is a handful of writes, small enough to fit the kernel heap.
+const COPY_CHUNK: usize = 1024 * 1024;
 const MAX_EDITOR_FILE: usize = 256 * 1024;
 const MAX_EDITOR_SEARCH: usize = 64;
 // `/toolchain/bin` is the staging directory for a native compiler toolchain
@@ -1315,27 +1318,49 @@ fn copy_file(current_dir: &str, arguments: &str) {
         return;
     };
 
-    match with_vfs(|vfs| {
-        let data = read_file_limited(vfs, &source, MAX_TOOLCHAIN_FILE)?;
-        vfs.create_file(&target)?;
-        if data.is_empty() {
-            return Ok(());
-        }
-        match vfs.write(&target, 0, &data) {
-            Ok(count) if count == data.len() => Ok(()),
-            Ok(_) => {
-                vfs.remove(&target)?;
-                Err(FsError::NoSpace)
-            }
-            Err(error) => {
-                vfs.remove(&target)?;
-                Err(error)
-            }
-        }
-    }) {
+    match with_vfs(|vfs| copy_stream(vfs, &source, &target)) {
         Ok(()) => {}
         Err(error) => crate::println!("cp: {source} -> {target}: {error:?}"),
     }
+}
+
+/// Copy a file in fixed-size chunks so `cp` is not limited by kernel heap size.
+///
+/// A kernel with the embedded userland is far larger than the 4 MiB helper
+/// limit (and larger than a sensible single heap allocation), so reading the
+/// whole source into a `Vec` cannot work. Streaming also lets a built kernel be
+/// written to a FAT32 ESP that is only reachable through the VFS.
+fn copy_stream(vfs: &mut Vfs, source: &str, target: &str) -> Result<(), FsError> {
+    let metadata = vfs.metadata(source)?;
+    if metadata.node_type != NodeType::File {
+        return Err(FsError::IsDirectory);
+    }
+    vfs.create_file(target)?;
+    let result = (|| -> Result<(), FsError> {
+        let mut buffer = alloc::vec![0u8; COPY_CHUNK];
+        let mut offset = 0usize;
+        while offset < metadata.len {
+            let want = core::cmp::min(COPY_CHUNK, metadata.len - offset);
+            let read = vfs.read(source, offset, &mut buffer[..want])?;
+            if read == 0 {
+                return Err(FsError::NoSpace);
+            }
+            let mut written = 0usize;
+            while written < read {
+                let count = vfs.write(target, offset + written, &buffer[written..read])?;
+                if count == 0 {
+                    return Err(FsError::NoSpace);
+                }
+                written += count;
+            }
+            offset += read;
+        }
+        Ok(())
+    })();
+    if result.is_err() {
+        let _ = vfs.remove(target);
+    }
+    result
 }
 
 fn move_node(current_dir: &str, arguments: &str) {
@@ -1726,6 +1751,30 @@ fn split_partition_device_name(name: &str) -> Option<(&str, u32)> {
     }
     let partition_index = suffix.parse::<u32>().ok()?;
     (partition_index > 0).then_some((disk_name, partition_index))
+}
+
+/// Resolve `sata1p1`-style partition names to a partition view. Partition
+/// devices are not registered at boot, so `mount` has to build the view from
+/// the disk's current GPT; that also makes a partition created earlier in the
+/// same session (for example by `mkimage`) mountable.
+fn resolve_mount_device(name: &str) -> Option<BlockDeviceRef> {
+    if let Some(device) = block::get(name) {
+        return Some(device);
+    }
+    let (disk_name, partition_index) = split_partition_device_name(name)?;
+    let disk = block::get(disk_name)?;
+    let partition = partition::read_gpt_partitions(disk.as_ref())
+        .ok()?
+        .into_iter()
+        .find(|partition| partition.index == partition_index)?;
+    let view = PartitionDevice::new(
+        disk,
+        String::from(name),
+        partition.first_lba,
+        partition.sector_count(),
+    )
+    .ok()?;
+    Some(Arc::new(view))
 }
 
 fn resolve_ext2_format_target(
@@ -2180,8 +2229,10 @@ fn mount_device(current_dir: &str, arguments: &str) {
         crate::println!("mount: invalid mount path");
         return;
     };
-    let Some(device) = block::get(device_name) else {
-        crate::println!("mount: storage device `{device_name}` not found (try `devices`)");
+    let Some(device) = resolve_mount_device(device_name) else {
+        crate::println!(
+            "mount: storage device or partition `{device_name}` not found (try `devices`)"
+        );
         return;
     };
     if filesystem_type == "ext2" {

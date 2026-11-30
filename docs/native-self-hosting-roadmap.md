@@ -3303,6 +3303,46 @@ ronde ini. Probe guest tetap belum dijalankan di QEMU.
 C++ tetap tidak didukung; dan hambatan terbesarnya bukan libc melainkan memori
 (heap kernel statis 32 MiB di `kernel/src/memory/heap.rs`).
 
+## 111. Boot kernel hasil build guest: OS di dalam OS (30 November 2026)
+
+Gate M5 hanya membuktikan `cargo build` di guest selesai; ia belum membuktikan
+hasilnya bisa dijalankan. Sekarang harness yang sama (dengan
+`OCTAGRAM_SELF_BUILD_IMAGE_DEVICE=sata1`) memakai kernel hasil build itu untuk
+membuat image bootable, dan step CI berikutnya mem-boot image tersebut.
+
+Alurnya:
+
+1. Guest menjalankan `mkimage sata1 MKIMAGE-ERASE`. `mkimage` memakai kernel dan
+   `BOOTX64.EFI` dari modul Limine yang sedang berjalan, jadi tidak perlu
+   membaca file besar ke heap.
+2. `mount sata1p1 /mnt fat32`, `rm /mnt/boot/kernel`, lalu `cp` kernel hasil
+   build guest ke `/mnt/boot/kernel`. FAT32 tidak mengecilkan file yang sudah
+   ada, jadi file lama dihapus dulu.
+3. `stat /mnt/boot/kernel` harus melaporkan ukuran byte yang sama dengan
+   artefak hasil build; lalu `umount /mnt`.
+4. Step CI `Boot the kernel image built by the guest` mem-boot disk itu dengan
+   OVMF dan `tools/qemu_self_built_image_boot_test.py` mewajibkan banner
+   `OCTAGRAM-OS kernel v0.1.0 rev=self-build epoch=0` (stamp dari
+   `.cargo/config.toml` staging) plus shell prompt.
+
+Perubahan kernel yang diperlukan:
+
+- `cp` sebelumnya membaca seluruh sumber lewat
+  `read_file_limited(.., MAX_TOOLCHAIN_FILE)` (4 MiB), sementara kernel dengan
+  userland tertanam jauh lebih besar dari itu dan dari heap kernel 32 MiB.
+  `copy_stream` menyalin per potongan 1 MiB dengan `read`/`write` ber-offset,
+  sehingga file besar bisa dipindah tanpa satu alokasi raksasa.
+- `mount` sebelumnya hanya menerima nama disk yang terdaftar di `block`.
+  Partisi tidak pernah didaftarkan saat boot, jadi `sata1p1` tidak bisa
+  di-mount. `resolve_mount_device` memecah nama lewat
+  `split_partition_device_name`, membaca GPT disk induk saat itu juga, dan
+  membuat `PartitionDevice` sendiri. Ini juga membuat partisi yang baru dibuat
+  `mkimage` di sesi yang sama langsung bisa dipakai.
+
+Batas praktis sekarang adalah ruang ESP image `mkimage` (80 MiB); harness
+menolak lebih awal bila kernel hasil build melebihi 76 MiB supaya kegagalan
+jelas, bukan kehabisan ruang di tengah copy.
+
 ## 110. Gate self-build kernel di QEMU (30 November 2026)
 
 `tools/qemu_kernel_self_build_test.py` menambahkan gate M5 yang mengukur

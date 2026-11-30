@@ -86,7 +86,21 @@ Debian/Ubuntu: `lld`).
   (link argument + build stamp) pindah ke `.cargo/config.toml`, sedangkan
   `seq-macro` sudah dihapus dari kernel. Linker-nya adalah GNU `ld` native
   hasil `tools/build_binutils_ld_octagram.sh`, di-stage sebagai
-  `/toolchain/bin/ld`.
+  `/toolchain/bin/ld`. Dengan `OCTAGRAM_SELF_BUILD_IMAGE_DEVICE=sata1` harness
+  melanjutkan: `mkimage sata1 MKIMAGE-ERASE`, `mount sata1p1 /mnt fat32`, hapus
+  `/mnt/boot/kernel` bawaan, `cp` kernel hasil build ke sana, lalu `umount`.
+  Karena image `mkimage` hanya punya ESP 80 MiB, kernel hasil build dibatasi
+  76 MiB (`OCTAGRAM_SELF_BUILD_KERNEL_MAX_MIB`). `cp` sekarang menyalin per
+  potongan 1 MiB, jadi file kernel yang jauh lebih besar dari heap kernel
+  (32 MiB) tetap bisa ditulis ke FAT32, dan `mount` menerima nama partisi
+  (`sata1p1`), bukan hanya disk utuh.
+- `tools/qemu_self_built_image_boot_test.py` adalah fase kedua gate yang sama:
+  boot image yang ESP-nya sudah ditimpa kernel hasil build guest, lalu wajibkan
+  banner `OCTAGRAM-OS kernel v... rev=self-build` (stamp dari
+  `.cargo/config.toml` staging) dan shell prompt. Stamp itu tidak pernah dicetak
+  kernel asli, jadi lolosnya tes berarti kernel yang boot benar-benar hasil
+  kompilasi di dalam OCTAGRAM. Env: `SERIAL`, `OCTAGRAM_BOOT_TIMEOUT` (900),
+  `OCTAGRAM_EXPECT_STAMP` (`rev=self-build`).
 - `tools/build_binutils_ld_octagram.sh` membangun bfd/opcodes/ld binutils 2.42
   untuk `x86_64-unknown-octagram` memakai sysroot, driver
   `user/toolchain/bin/x86_64-octagram-gcc`, dan `user/linker.ld`. Hasilnya

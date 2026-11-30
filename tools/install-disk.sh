@@ -11,7 +11,10 @@ DISK=""
 KERNEL="kernel/kernel"
 TOOLCHAIN="${OCTAGRAM_TOOLCHAIN:-}"
 ROOT_LABEL="OCTAGRAM_ROOT"
+# GPT partition names may be up to 36 characters, but a FAT volume label is
+# limited to 11 (mkfs.vfat rejects anything longer), so the two are kept apart.
 EFI_LABEL="OCTAGRAM_EFI"
+EFI_FS_LABEL="OCTAGRAMEFI"
 WORK="$(mktemp -d)"
 cleanup() { mountpoint -q "$WORK/efi" && umount "$WORK/efi" || true; mountpoint -q "$WORK/root" && umount "$WORK/root" || true; rm -rf "$WORK"; }
 trap cleanup EXIT
@@ -40,6 +43,8 @@ DISK_TYPE="$(lsblk -dn -o TYPE "$DISK" | tr -d '[:space:]')"
 for cmd in lsblk sgdisk partprobe mkfs.vfat mkfs.ext2 mount umount blkid; do
   command -v "$cmd" >/dev/null || die "Missing required command: $cmd"
 done
+((${#EFI_FS_LABEL} <= 11)) || die "FAT label '$EFI_FS_LABEL' is longer than 11 characters."
+((${#ROOT_LABEL} <= 16)) || die "ext2 label '$ROOT_LABEL' is longer than 16 characters."
 
 echo "TARGET DISK:"
 lsblk -o NAME,SIZE,MODEL,TYPE,MOUNTPOINTS "$DISK"
@@ -69,7 +74,7 @@ fi
 for _ in {1..30}; do [[ -b "$EFI_PART" && -b "$ROOT_PART" ]] && break; sleep 1; done
 [[ -b "$EFI_PART" && -b "$ROOT_PART" ]] || die "Partition nodes did not appear."
 
-mkfs.vfat -F 32 -n "$EFI_LABEL" "$EFI_PART"
+mkfs.vfat -F 32 -n "$EFI_FS_LABEL" "$EFI_PART"
 mkfs.ext2 -F -L "$ROOT_LABEL" "$ROOT_PART"
 mkdir -p "$WORK/efi" "$WORK/root"
 mount "$EFI_PART" "$WORK/efi"
@@ -111,7 +116,26 @@ printf '%s\n' 'OCTAGRAM-OS persistent root v1' > "$WORK/root/etc/octagram-root"
 printf '%s\n' 'OCTAGRAM_OS_NAME="OCTAGRAM-OS"' 'OCTAGRAM_OS_ID=octagram' 'OCTAGRAM_OS_VERSION=1.0' > "$WORK/root/etc/os-release"
 printf '%s\n' 'octagram:x:0:0:OCTAGRAM User:/home/octagram:/bin/sh' > "$WORK/root/etc/passwd"
 printf '%s\n' 'export PATH=/bin:/usr/bin:/usr/local/bin:/toolchain/bin' > "$WORK/root/home/octagram/.profile"
-printf '%s' 'OCTAGRAM Rust toolchain\n========================\n\n/toolchain/bin/rustc and /toolchain/bin/cargo are on PATH when the image was\nbuilt with tools/build_octagram_toolchain.sh and installed with\ntools/install-disk.sh --toolchain DIR.\n\n  rustc --version\n  cargo new hello && cd hello && cargo run\n\n/toolchain/toolchain.json records the Rust commit, LLVM version, and\nlibraries that were installed.\n\nx86_64-unknown-octagram builds hosted programs; freestanding code uses\n--target x86_64-unknown-none.\n\nIf rustc reports a missing linker, point OCTAGRAM_RUST_LINKER at a linker on\nPATH (for example /toolchain/bin/ld), or install one at /toolchain/bin/ld.\n' > "$WORK/root/home/octagram/RUST.md"
+cat > "$WORK/root/home/octagram/RUST.md" <<'RUST_MD'
+OCTAGRAM Rust toolchain
+========================
+
+/toolchain/bin/rustc and /toolchain/bin/cargo are on PATH when the image was
+built with tools/build_octagram_toolchain.sh and installed with
+tools/install-disk.sh --toolchain DIR.
+
+  rustc --version
+  cargo new hello && cd hello && cargo run
+
+/toolchain/toolchain.json records the Rust commit, LLVM version, and
+libraries that were installed.
+
+x86_64-unknown-octagram builds hosted programs; freestanding code uses
+--target x86_64-unknown-none.
+
+If rustc reports a missing linker, point OCTAGRAM_RUST_LINKER at a linker on
+PATH (for example /toolchain/bin/ld), or install one at /toolchain/bin/ld.
+RUST_MD
 printf '%s\n' '# OCTAGRAM native application registry' > "$WORK/root/apps/apps.txt"
 : > "$WORK/root/var/lib/octagram/packages/registry.txt"
 sync

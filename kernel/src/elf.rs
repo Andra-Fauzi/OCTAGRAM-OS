@@ -23,6 +23,12 @@ use crate::memory::{
 const ELF_HEADER_SIZE: usize = 64;
 const PROGRAM_HEADER_SIZE: usize = 56;
 const MAX_PROGRAM_HEADERS: usize = 128;
+// A static rustc is ~140 MB while the kernel heap is a fixed 32 MiB, so an
+// executable is never read into memory whole: only this prefix (ELF header,
+// program headers, PT_INTERP path) is buffered and each PT_LOAD segment is
+// streamed from the file into its user pages in ELF_COPY_CHUNK pieces.
+const ELF_HEADER_PREFIX: usize = 64 * 1024;
+const ELF_COPY_CHUNK: usize = 64 * 1024;
 // Pages mapped eagerly at exec: argv/envp plus the first frames. The rest of
 // the stack is mapped on demand by `grow_user_stack` when a write faults, so
 // running `rustc` does not cost every `ls` in the shell the same memory.
@@ -1850,13 +1856,91 @@ pub fn load_with_args(bytes: &[u8], arguments: &[String]) -> Result<LoadedElf, E
     load_with_args_and_environment(bytes, arguments, &[])
 }
 
+/// Random-access byte source for an ELF image. Segments are copied through
+/// this instead of indexing a slice that holds the whole file.
+trait ElfSource {
+    fn read_at(&mut self, offset: usize, buffer: &mut [u8]) -> Result<(), ElfError>;
+}
+
+/// An ELF image that already lives in memory (tests, interpreters).
+struct SliceSource<'a>(&'a [u8]);
+
+impl ElfSource for SliceSource<'_> {
+    fn read_at(&mut self, offset: usize, buffer: &mut [u8]) -> Result<(), ElfError> {
+        let end = offset
+            .checked_add(buffer.len())
+            .ok_or(ElfError::OutOfBounds)?;
+        buffer.copy_from_slice(self.0.get(offset..end).ok_or(ElfError::OutOfBounds)?);
+        Ok(())
+    }
+}
+
+/// An ELF image read from the VFS on demand.
+struct FileSource<'a> {
+    path: &'a str,
+}
+
+impl ElfSource for FileSource<'_> {
+    fn read_at(&mut self, offset: usize, buffer: &mut [u8]) -> Result<(), ElfError> {
+        let path = self.path;
+        fs::with_vfs(|vfs| {
+            let mut filled = 0;
+            while filled < buffer.len() {
+                let current_offset = offset
+                    .checked_add(filled)
+                    .ok_or(ElfError::OutOfBounds)?;
+                let read = vfs.read(path, current_offset, &mut buffer[filled..])?;
+                if read == 0 {
+                    return Err(ElfError::OutOfBounds);
+                }
+                filled += read;
+            }
+            Ok::<_, ElfError>(())
+        })?
+    }
+}
+
 pub fn load_with_args_and_environment(
     bytes: &[u8],
     arguments: &[String],
     environment: &[String],
 ) -> Result<LoadedElf, ElfError> {
+    load_from_source(
+        &mut SliceSource(bytes),
+        bytes,
+        bytes.len(),
+        arguments,
+        environment,
+    )
+}
+
+/// Load an executable straight from the VFS without buffering the whole file.
+fn load_file_with_args_and_environment(
+    path: &str,
+    arguments: &[String],
+    environment: &[String],
+) -> Result<LoadedElf, ElfError> {
+    let (header, file_len) = read_executable_header(path)?;
+    load_from_source(
+        &mut FileSource { path },
+        &header,
+        file_len,
+        arguments,
+        environment,
+    )
+}
+
+/// `header` holds the first bytes of the file (at least the ELF and program
+/// headers); `file_len` is the full file size used to bounds-check segments.
+fn load_from_source(
+    source: &mut dyn ElfSource,
+    header: &[u8],
+    file_len: usize,
+    arguments: &[String],
+    environment: &[String],
+) -> Result<LoadedElf, ElfError> {
     let process_environment = try_clone_strings(environment)?;
-    let mut executable = parse(bytes)?;
+    let mut executable = parse_with_file_len(header, file_len)?;
     if executable.elf_type == ELF_ET_DYN {
         if executable.interpreter.is_none() {
             return Err(ElfError::DynamicLinkingUnsupported);
@@ -1956,9 +2040,13 @@ pub fn load_with_args_and_environment(
     }
 
     let load_result = (|| {
-        map_elf_segments(&executable.segments, bytes, &mut mapped_pages)?;
+        map_elf_segments(&executable.segments, source, &mut mapped_pages)?;
         if let Some((interpreter_bytes, parsed)) = &interpreter {
-            map_elf_segments(&parsed.segments, interpreter_bytes, &mut mapped_pages)?;
+            map_elf_segments(
+                &parsed.segments,
+                &mut SliceSource(interpreter_bytes.as_slice()),
+                &mut mapped_pages,
+            )?;
         }
 
         for page_index in 0..STACK_INITIAL_PAGES {
@@ -2029,9 +2117,14 @@ pub fn load_with_args_and_environment(
 
 fn map_elf_segments(
     segments: &[LoadSegment],
-    bytes: &[u8],
+    source: &mut dyn ElfSource,
     mapped_pages: &mut Vec<u64>,
 ) -> Result<(), ElfError> {
+    let mut chunk = Vec::new();
+    chunk
+        .try_reserve_exact(ELF_COPY_CHUNK)
+        .map_err(|_| ElfError::OutOfMemory)?;
+    chunk.resize(ELF_COPY_CHUNK, 0);
     for segment in segments {
         let start = page_start(segment.virtual_address);
         let end = page_end(segment.virtual_address, segment.memory_size)?;
@@ -2048,14 +2141,25 @@ fn map_elf_segments(
             page += PAGE_SIZE;
         }
         if segment.file_size != 0 {
-            let file_end = segment
+            segment
                 .file_offset
                 .checked_add(segment.file_size)
                 .ok_or(ElfError::OutOfBounds)?;
-            let source = bytes
-                .get(segment.file_offset..file_end)
-                .ok_or(ElfError::OutOfBounds)?;
-            copy_to_user_pages(segment.virtual_address, source)?;
+            let mut copied = 0usize;
+            while copied < segment.file_size {
+                let length = (segment.file_size - copied).min(ELF_COPY_CHUNK);
+                let file_offset = segment
+                    .file_offset
+                    .checked_add(copied)
+                    .ok_or(ElfError::OutOfBounds)?;
+                source.read_at(file_offset, &mut chunk[..length])?;
+                let address = segment
+                    .virtual_address
+                    .checked_add(copied as u64)
+                    .ok_or(ElfError::AddressRange)?;
+                copy_to_user_pages(address, &chunk[..length])?;
+                copied += length;
+            }
         }
     }
     Ok(())
@@ -2123,8 +2227,7 @@ pub fn run_file_from_with_args_and_environment_on_terminal(
     environment: &[String],
     terminal: usize,
 ) -> Result<u64, ElfError> {
-    let bytes = read_executable_file(path)?;
-    load_with_args_and_environment(&bytes, arguments, environment)?
+    load_file_with_args_and_environment(path, arguments, environment)?
         .run_with_cwd_on_terminal(cwd, terminal)
 }
 
@@ -2167,6 +2270,31 @@ pub fn run_files_parallel_from_with_environment_on_terminal(
     }
 
     run_loaded_processes(images, cwd, terminal)
+}
+
+/// Check permissions and read only the leading bytes of an executable; returns
+/// those bytes together with the full file size.
+fn read_executable_header(path: &str) -> Result<(Vec<u8>, usize), ElfError> {
+    fs::with_vfs(|vfs| {
+        let metadata = vfs.metadata(path)?;
+        if metadata.permissions & 0o111 == 0 {
+            return Err(ElfError::PermissionDenied);
+        }
+        if metadata.len == 0 {
+            return Err(ElfError::InvalidHeader);
+        }
+        let prefix = metadata.len.min(ELF_HEADER_PREFIX);
+        let mut bytes = Vec::new();
+        bytes
+            .try_reserve_exact(prefix)
+            .map_err(|_| ElfError::OutOfMemory)?;
+        bytes.resize(prefix, 0);
+        let read = vfs.read(path, 0, &mut bytes)?;
+        if read != bytes.len() {
+            return Err(ElfError::OutOfBounds);
+        }
+        Ok::<_, ElfError>((bytes, metadata.len))
+    })?
 }
 
 fn read_executable_file(path: &str) -> Result<Vec<u8>, ElfError> {
@@ -3983,7 +4111,9 @@ fn execve_current(
     {
         return Err(EBUSY);
     }
-    let bytes = read_executable_file(&path).map_err(errno_from_elf)?;
+    // Fail before tearing anything down if the file is missing or not
+    // executable; the contents are streamed into the new image below.
+    read_executable_header(&path).map_err(errno_from_elf)?;
     {
         let scheduler = USER_SCHEDULER.lock();
         if !scheduler.active
@@ -4003,7 +4133,8 @@ fn execve_current(
         }
     }
     let image =
-        load_with_args_and_environment(&bytes, &arguments, &environment).map_err(errno_from_elf)?;
+        load_file_with_args_and_environment(&path, &arguments, &environment)
+            .map_err(errno_from_elf)?;
     let mut state = match new_user_process(&cwd, pid, terminal, environment) {
         Ok(state) => state,
         Err(error) => {
@@ -10202,6 +10333,13 @@ fn release_pages(mapped_pages: &mut Vec<u64>) -> Result<(), ElfError> {
 }
 
 fn parse(bytes: &[u8]) -> Result<ParsedElf, ElfError> {
+    parse_with_file_len(bytes, bytes.len())
+}
+
+/// Parse an ELF whose first `bytes.len()` bytes are available out of
+/// `file_len`. Program headers and `PT_INTERP` must lie inside `bytes`; segment
+/// contents only need to lie inside the file.
+fn parse_with_file_len(bytes: &[u8], file_len: usize) -> Result<ParsedElf, ElfError> {
     if bytes.len() < ELF_HEADER_SIZE {
         return Err(ElfError::InvalidHeader);
     }
@@ -10305,7 +10443,7 @@ fn parse(bytes: &[u8]) -> Result<ParsedElf, ElfError> {
                 let file_end = file_offset
                     .checked_add(file_size)
                     .ok_or(ElfError::OutOfBounds)?;
-                if file_end > bytes.len() {
+                if file_end > file_len {
                     return Err(ElfError::OutOfBounds);
                 }
                 let memory_end = virtual_address

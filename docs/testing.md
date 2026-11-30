@@ -81,11 +81,19 @@ Debian/Ubuntu: `lld`).
   `cargo build --offline --locked --target x86_64-unknown-none` atas source
   kernel yang di-stage di `/opt/octagram-self-build` (repo layout utuh plus
   dependency yang di-vendor), lalu mewajibkan exit 0 dan artefak
-  `octagram-kernel` non-kosong. Gate ini **memang merah** sampai toolchain
-  native punya linker untuk `x86_64-unknown-none` (image hanya membawa `tcc`;
-  bootstrap rustc memakai `lld = false` dan tidak men-stage `rust-lld`/`ld`) dan
-  dukungan proc-macro untuk dependency `seq-macro`. Kegagalannya menunjukkan
-  celah kemampuan itu, bukan flakiness.
+  `octagram-kernel` non-kosong. Build ini tidak memakai build script maupun
+  proc-macro: `kernel/build.rs` dihapus dari tree yang di-stage dan tugasnya
+  (link argument + build stamp) pindah ke `.cargo/config.toml`, sedangkan
+  `seq-macro` sudah dihapus dari kernel. Linker-nya adalah GNU `ld` native
+  hasil `tools/build_binutils_ld_octagram.sh`, di-stage sebagai
+  `/toolchain/bin/ld`.
+- `tools/build_binutils_ld_octagram.sh` membangun bfd/opcodes/ld binutils 2.42
+  untuk `x86_64-unknown-octagram` memakai sysroot, driver
+  `user/toolchain/bin/x86_64-octagram-gcc`, dan `user/linker.ld`. Hasilnya
+  diverifikasi sebagai ELF64 `ET_EXEC` statis tanpa `PT_INTERP`/`PT_DYNAMIC`.
+  Jalankan `make -C user sysroot` lebih dahulu; script memakai
+  `--allow-multiple-definition` karena libiberty membawa getopt/fnmatch sendiri
+  dan `MAKEINFO=true` karena host tidak selalu punya texinfo.
 - `tools/qemu_root_selection_test.py` memeriksa device root yang dipilih kernel
   dari log serial (`[rootfs] persistent EXT2 root selected from ...`). Jalankan
   dengan `SERIAL=... EXPECT_ROOT=usb0p2` (atau `sata0p2`); device lain selain

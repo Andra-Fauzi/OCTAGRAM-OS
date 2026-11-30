@@ -3313,17 +3313,25 @@ membawa pohon source kernel dengan layout repo utuh (kernel butuh
 `../../../user/...` dan `../../../firmware/...` lewat `include_bytes!`) plus
 dependency crates.io yang di-vendor dengan `cargo vendor` pada tahap image.
 
-Gate ini sengaja **diharapkan merah** pada keadaan sekarang, dan kegagalannya
-menunjuk dua celah toolchain native yang belum ada:
+Dua celah yang dulu membuat gate ini merah sudah ditutup:
 
-1. **Linker `x86_64-unknown-none`.** Image hanya membawa `tcc`; bootstrap rustc
-   dibangun dengan `lld = false`, dan `stage_octagram_toolchain.sh` tidak
-   men-stage `rust-lld` maupun `ld`, jadi langkah link kernel tidak punya
-   program yang bisa dipanggil.
-2. **Proc-macro.** `kernel/src/arch/x86_64/{idt,interrupt}.rs` memakai
-   `seq!` dari crate proc-macro `seq-macro`; cargo harus membangun dan
-   memuat `.so` proc-macro untuk host `x86_64-unknown-octagram`.
+1. **Linker `x86_64-unknown-octagram`.** `tools/build_binutils_ld_octagram.sh`
+   membangun bfd/opcodes/`ld` binutils 2.42 native dengan sysroot dan driver
+   `x86_64-octagram-gcc`. Hasilnya `build/toolchain/binutils-octagram/bin/ld`:
+   ELF64 `ET_EXEC` statis tanpa `PT_INTERP`/`PT_DYNAMIC`, ~7,97 MB. Job
+   `disk-image` menyalinnya ke `build/toolchain/octagram-toolchain/bin/ld`
+   sebelum image di-install, jadi guest punya `/toolchain/bin/ld`.
+2. **Proc-macro `seq-macro`.** `kernel/src/arch/x86_64/{idt,interrupt}.rs` tidak
+   lagi memakai `seq!`; stub dan entri IDT ditulis eksplisit, dan dependency
+   `seq-macro` dihapus dari `kernel/Cargo.toml`/`Cargo.lock`. Tree kernel yang
+   di-stage juga tidak membawa `build.rs`: link argument (`-Tlinker-x86_64.ld`)
+   dan `OCTAGRAM_BUILD_STAMP` dipindah ke `.cargo/config.toml`, sehingga cargo
+   di guest tidak perlu menautkan artefak host sama sekali.
 
-Keduanya adalah pekerjaan M5 (port langkah build kernel) dan M4 (proc-macro
-runtime), bukan perbaikan tes. Dokumentasi jalankan manual ada di
-`docs/testing.md`.
+Verifikasi lokal: `cargo build --offline --locked --target x86_64-unknown-none`
+step yang sama berhasil menghasilkan `octagram-kernel` `ET_EXEC` dengan entry
+`0xffffffff801c0d10` dan `.text` di `0xffffffff80000000` ketika linker diarahkan
+ke GNU `ld` host; script binutils juga lulus build dan verifikasi ELF lokal.
+Yang belum terbukti sampai job QEMU berjalan: apakah `ld` native OCTAGRAM itu
+dapat dieksekusi di guest dan menyelesaikan link kernel di sana.
+Dokumentasi jalankan manual ada di `docs/testing.md`.

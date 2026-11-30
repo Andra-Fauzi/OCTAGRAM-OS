@@ -7,9 +7,12 @@ installed image, runs ``cargo build --offline --locked --target
 x86_64-unknown-none`` inside the guest, and requires a non-empty
 ``octagram-kernel`` ELF plus a successful exit status.
 
-This is the M5 gate ("native kernel build"): it fails until the native toolchain
-also has a linker for ``x86_64-unknown-none`` and proc-macro support for the
-``seq-macro`` dependency. A failure here is a real capability gap, not a flaky
+This is the M5 gate ("native kernel build"). The guest build uses no build
+script and no proc-macro: the staged tree has ``build.rs`` removed, the link
+argument and build stamp live in ``.cargo/config.toml``, and the kernel's
+``seq-macro`` dependency is gone. The only target-side tool besides rustc is
+GNU ``ld`` built by ``tools/build_binutils_ld_octagram.sh`` and installed as
+``/toolchain/bin/ld``. A failure here is a real capability gap, not a flaky
 test, so the harness prints the last serial output and the exact command.
 
 Environment:

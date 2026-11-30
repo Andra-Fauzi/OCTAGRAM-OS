@@ -536,7 +536,7 @@ jobs:
               || { echo "FAIL: leaf libraries are not last in --libs"; fail=1; }
             echo "PASS host-runnable llvm-config: $reported, $library_count libraries"
           fi
-          ls -l "$prefix/lib" | head -20
+          ls -l "$prefix/lib" | sed -n '1,20p'
           [ "$fail" -eq 0 ] || exit 1
 
       - name: Save libLLVM install tree
@@ -890,7 +890,10 @@ jobs:
         run: |
           set -euo pipefail
           tar -C build/toolchain -cf build/toolchain/octagram-toolchain.tar octagram-toolchain
-          tar -tvf build/toolchain/octagram-toolchain.tar | head -30
+          tar -tvf build/toolchain/octagram-toolchain.tar > build/toolchain/octagram-toolchain.list
+          head -30 build/toolchain/octagram-toolchain.list
+          echo "archive entries: $(wc -l < build/toolchain/octagram-toolchain.list)"
+          ls -lh build/toolchain/octagram-toolchain.tar
 
       - name: Upload rustc + cargo
         if: success() && env.RUSTC_MODE == 'full' && steps.rustc-build.outputs.incomplete != 'true'
@@ -1076,8 +1079,8 @@ jobs:
         shell: bash
         run: |
           set -Eeuo pipefail
-          code="$(find /usr/share/OVMF -maxdepth 1 -type f \( -name 'OVMF_CODE_4M.fd' -o -name 'OVMF_CODE.fd' \) | head -n 1)"
-          vars_template="$(find /usr/share/OVMF -maxdepth 1 -type f \( -name 'OVMF_VARS_4M.fd' -o -name 'OVMF_VARS.fd' \) | head -n 1)"
+          code="$(find /usr/share/OVMF -maxdepth 1 -type f \( -name 'OVMF_CODE_4M.fd' -o -name 'OVMF_CODE.fd' \) -print -quit)"
+          vars_template="$(find /usr/share/OVMF -maxdepth 1 -type f \( -name 'OVMF_VARS_4M.fd' -o -name 'OVMF_VARS.fd' \) -print -quit)"
           test -s "$code" || { echo "OVMF code firmware not found"; exit 1; }
           test -s "$vars_template" || { echo "OVMF vars template not found"; exit 1; }
           cp "$vars_template" "$RUNNER_TEMP/OVMF_VARS.fd"

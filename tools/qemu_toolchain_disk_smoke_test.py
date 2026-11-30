@@ -215,11 +215,14 @@ def main() -> int:
         return 1
 
     try:
+        guest_sysroot = os.environ.get("OCTAGRAM_GUEST_SYSROOT", "/toolchain")
         tests = (
-            ("/toolchain/bin/rustc --version", re.compile(r"\brustc\s+\d"), "rustc"),
-            ("/toolchain/bin/cargo --version", re.compile(r"\bcargo\s+\d"), "cargo"),
+            (f"{guest_sysroot}/bin/rustc --version", re.compile(r"\brustc\s+\d"), "rustc"),
+            (f"{guest_sysroot}/bin/cargo --version", re.compile(r"\bcargo\s+\d"), "cargo"),
             (
-                "/toolchain/bin/rustc --target x86_64-unknown-none --crate-type lib --emit=obj /home/octagram/rust-none-core-smoke.rs -o /tmp/rust-none-core-smoke.o",
+                f"{guest_sysroot}/bin/rustc --sysroot {guest_sysroot} "
+                "--target x86_64-unknown-none --crate-type lib --emit=obj "
+                "/home/octagram/rust-none-core-smoke.rs -o /tmp/rust-none-core-smoke.o",
                 None,
                 "none-core",
             ),

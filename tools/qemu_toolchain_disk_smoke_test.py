@@ -30,7 +30,7 @@ def serial_text() -> str:
         return ""
 
 
-PROMPT = re.compile(r"octagram:[^\\n]*\\$ ")
+PROMPT = re.compile(r"octagram:[^\n]*\$ ")
 
 
 def wait_for_prompt(timeout: int, offset: int = 0) -> bool:

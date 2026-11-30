@@ -3263,8 +3263,15 @@ program dinamis kalau butuh nama.
 `__oct_dladdr_hook` yang didaftarkan loader dinamis (`ldso/loader.c`). Loader
 mencari objek yang rentang `PT_LOAD`-nya memuat alamat, mengisi
 `dli_fname`/`dli_fbase`, lalu memilih simbol `STT_FUNC` terdekat di bawah alamat
-untuk `dli_sname`/`dli_saddr`. Program statis (hook NULL) mengembalikan 0 dengan
-`Dl_info` yang sudah dinolkan, sama seperti glibc untuk alamat tak dikenal.
+untuk `dli_sname`/`dli_saddr`. Program statis (hook NULL) menjawab untuk citra
+ekesekutabelnya sendiri: rentang `PT_LOAD` dibaca dari vektor aux (`AT_PHDR`,
+`AT_PHENT`, `AT_PHNUM`, lewat `environ`), `dli_fname` diambil dari `argv[0]` yang
+dicatat `crt0` (nama tanpa `/` dicari di `PATH` seperti `execvp`), dan
+`dli_fbase` adalah alamat `PT_LOAD` terendah. Ini yang membuat `rustc` statis
+tidak lagi panik `Failed finding sysroot: "dladdr failed"`: sysroot bawaan
+rustc diturunkan dari `dli_fname`. `dli_sname`/`dli_saddr` tetap NULL untuk
+binari statis karena tidak ada tabel simbol dinamis. Alamat di luar citra tetap
+mengembalikan 0 dengan `Dl_info` dinolkan, sama seperti glibc.
 
 **`get_nprocs`/`get_nprocs_conf` (`<sys/sysinfo.h>`):** glibc membacanya dari
 `_SC_NPROCESSORS_ONLN`/`_SC_NPROCESSORS_CONF`; kernel sudah menjawab keduanya
@@ -3274,8 +3281,9 @@ seperti glibc, supaya tidak ada pool berukuran nol.
 **Probe guest:** `test_backtrace` (callback unwinder + `_Unwind_GetIP`/
 `_Unwind_GetIPInfo`/`_Unwind_GetCFA`, `backtrace` minimal 3 frame,
 `backtrace_symbols`, `backtrace_symbols_fd` ke berkas lalu diperiksa ukurannya,
-dan pemotongan pada buffer 2 entri), `test_dladdr` (statis: hasil dinolkan;
-dinamis: nama objek dan base terisi), dan `test_processor_count`. Semua di
+dan pemotongan pada buffer 2 entri), `test_dladdr` (statis maupun
+dinamis: alamat di dalam program ditemukan, nama objek dan base terisi), dan
+`test_processor_count`. Semua di
 `user/examples/toolchain_demo.c`, marker `TOOLCHAIN-PASS`.
 
 **Validasi:** `make build/toolchain_demo.elf build/ld-octagram.elf -j6` →

@@ -177,6 +177,7 @@ enum {
     OCT_AT_PHDR = 3,
     OCT_AT_PHENT = 4,
     OCT_AT_PHNUM = 5,
+    OCT_PT_LOAD = 1,
     OCT_PT_TLS = 7
 };
 
@@ -9584,9 +9585,183 @@ __attribute__((weak)) int dlclose(void *handle)
     return 0;
 }
 
-/* The loader owns the object list and the symbol tables, so address-to-name is
- * a hook too. A static binary leaves the hook NULL and dladdr reports "not
- * found" instead of guessing a name from a raw address. */
+/*
+ * A static executable has no dynamic loader to answer dladdr, but it is still
+ * one mapped ELF object. The kernel leaves AT_PHDR/AT_PHENT/AT_PHNUM in the
+ * auxiliary vector, which describe the executable's own PT_LOAD ranges, and
+ * crt0 records argv[0]. Together they let dladdr name the static program's
+ * file, which is exactly what rustc_session's default sysroot computation
+ * needs: it derives the sysroot from dli_fname and used to panic with
+ * "Failed finding sysroot: \"dladdr failed\"" because a static rustc had no
+ * loader to register __oct_dladdr_hook.
+ */
+
+/* argv[0] points into the initial stack, which stays mapped for the life of
+ * the process. */
+static const char *oct_argv0;
+
+void __oct_record_initial_stack(const uintptr_t *stack)
+{
+    if (stack != NULL && stack[0] != 0) {
+        oct_argv0 = (const char *)stack[1];
+    }
+}
+
+/* Walks envp to its NULL terminator, then reads the auxiliary vector the kernel
+ * placed right after it; mirrors oct_tls_from_auxiliary_vector(). */
+static int oct_dladdr_auxv_lookup(uintptr_t wanted, uintptr_t *value)
+{
+    if (environ == NULL) {
+        return 0;
+    }
+    char **environment_end = environ;
+    unsigned int environment_count = 0;
+    while (environment_count < 65 && environment_end[environment_count] != NULL) {
+        ++environment_count;
+    }
+    if (environment_count == 65) {
+        return 0;
+    }
+    const uintptr_t *auxiliary =
+        (const uintptr_t *)(environment_end + environment_count + 1);
+    for (unsigned int index = 0; index < 128; ++index) {
+        if (auxiliary[index * 2] == OCT_AT_NULL) {
+            break;
+        }
+        if (auxiliary[index * 2] == wanted) {
+            *value = auxiliary[index * 2 + 1];
+            return 1;
+        }
+    }
+    return 0;
+}
+
+static int oct_dladdr_executable_file(const char *path)
+{
+    struct stat information;
+    return access(path, X_OK) == 0 && stat(path, &information) == 0
+           && S_ISREG(information.st_mode);
+}
+
+/* The path naming this program. argv[0] is normally the path the parent used;
+ * a bare name is looked up on PATH the same way execvp would, so the answer is
+ * the file that is actually running. Cached because dladdr may be called
+ * repeatedly and dli_fname must stay valid as long as the process runs. */
+static char oct_dladdr_path[PATH_MAX];
+
+static const char *oct_dladdr_program_path(void)
+{
+    if (oct_dladdr_path[0] != '\0') {
+        return oct_dladdr_path;
+    }
+    const char *name = oct_argv0;
+    if (name == NULL || name[0] == '\0') {
+        return NULL;
+    }
+    if (strchr(name, '/') != NULL) {
+        if (realpath(name, oct_dladdr_path) != NULL) {
+            return oct_dladdr_path;
+        }
+        /* realpath() fails when the file is gone; an absolute name is still
+         * the best description of the object that is mapped. */
+        size_t length = strlen(name);
+        if (name[0] == '/' && length < sizeof(oct_dladdr_path)) {
+            memcpy(oct_dladdr_path, name, length + 1);
+            return oct_dladdr_path;
+        }
+        return NULL;
+    }
+
+    const char *search = getenv("PATH");
+    while (search != NULL) {
+        const char *separator = strchr(search, ':');
+        size_t directory_length = separator != NULL
+                                      ? (size_t)(separator - search)
+                                      : strlen(search);
+        const char *directory = search;
+        if (directory_length == 0) {
+            /* An empty PATH element means the current directory (execvp). */
+            directory = ".";
+            directory_length = 1;
+        }
+        size_t name_length = strlen(name);
+        char candidate[PATH_MAX];
+        if (directory_length + 1 + name_length < sizeof(candidate)) {
+            memcpy(candidate, directory, directory_length);
+            candidate[directory_length] = '/';
+            memcpy(candidate + directory_length + 1, name, name_length + 1);
+            if (oct_dladdr_executable_file(candidate)
+                && realpath(candidate, oct_dladdr_path) != NULL) {
+                return oct_dladdr_path;
+            }
+        }
+        if (separator == NULL) {
+            break;
+        }
+        search = separator + 1;
+    }
+    return NULL;
+}
+
+static int oct_dladdr_static(const void *address, Dl_info *info)
+{
+    uintptr_t program_headers = 0;
+    uintptr_t header_size = 0;
+    uintptr_t header_count = 0;
+    if (!oct_dladdr_auxv_lookup(OCT_AT_PHDR, &program_headers)
+        || !oct_dladdr_auxv_lookup(OCT_AT_PHENT, &header_size)
+        || !oct_dladdr_auxv_lookup(OCT_AT_PHNUM, &header_count)) {
+        return 0;
+    }
+    if (program_headers == 0 || header_size != sizeof(OctElf64ProgramHeader)
+        || header_count == 0 || header_count > 128
+        || program_headers > UINTPTR_MAX
+               - header_count * sizeof(OctElf64ProgramHeader)) {
+        return 0;
+    }
+
+    const uintptr_t target = (uintptr_t)address;
+    uintptr_t base = UINTPTR_MAX;
+    int contained = 0;
+    for (uintptr_t index = 0; index < header_count; ++index) {
+        const OctElf64ProgramHeader *header =
+            (const OctElf64ProgramHeader *)(program_headers
+                + index * sizeof(OctElf64ProgramHeader));
+        if (header->type != OCT_PT_LOAD) {
+            continue;
+        }
+        uintptr_t start = (uintptr_t)header->virtual_address;
+        uintptr_t size = (uintptr_t)header->memory_size;
+        if (start > UINTPTR_MAX - size) {
+            continue;
+        }
+        uintptr_t end = start + size;
+        if (start < base) {
+            base = start;
+        }
+        /* The text and data segments of user/linker.ld are separate PT_LOAD
+         * entries with a gap between them, so an address must be tested against
+         * each segment instead of one overall range. */
+        if (target >= start && target < end) {
+            contained = 1;
+        }
+    }
+    if (!contained) {
+        return 0;
+    }
+
+    const char *path = oct_dladdr_program_path();
+    if (path == NULL) {
+        return 0;
+    }
+    info->dli_fname = path;
+    info->dli_fbase = (void *)base;
+    return 1;
+}
+
+/* The loader owns the object list and the symbol tables for dynamic programs,
+ * so address-to-name is a hook there. A static program answers for its own
+ * executable image instead of reporting "not found". */
 int (*__oct_dladdr_hook)(const void *address, void *info);
 
 __attribute__((weak)) int dladdr(const void *address, Dl_info *info)
@@ -9596,10 +9771,10 @@ __attribute__((weak)) int dladdr(const void *address, Dl_info *info)
         return 0;
     }
     memset(info, 0, sizeof(*info));
-    if (__oct_dladdr_hook == NULL) {
-        return 0;
+    if (__oct_dladdr_hook != NULL) {
+        return __oct_dladdr_hook(address, (void *)info);
     }
-    return __oct_dladdr_hook(address, (void *)info);
+    return oct_dladdr_static(address, info);
 }
 
 int setuid(uid_t uid)

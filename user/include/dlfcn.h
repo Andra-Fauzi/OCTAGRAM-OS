@@ -28,10 +28,13 @@ void *dlsym(void *handle, const char *symbol);
 int dlclose(void *handle);
 char *dlerror(void);
 
-/* Returns non-zero when `address` falls inside a loaded object; symbol names
- * are only available for dynamically linked programs (the loader owns the
- * symbol tables). A static binary returns 0, like glibc does for addresses it
- * cannot attribute. */
+/* Returns non-zero when `address` falls inside a loaded object. A dynamically
+ * linked program resolves names through the loader, which owns the symbol
+ * tables; a static program describes its own executable image, filling
+ * `dli_fname` from argv[0] and `dli_fbase` from the kernel auxiliary vector.
+ * Symbol names (`dli_sname`/`dli_saddr`) are only available for dynamically
+ * linked programs. Addresses outside every loaded object return 0 with
+ * `Dl_info` cleared, as glibc does. */
 int dladdr(const void *address, Dl_info *info);
 
 

@@ -5,8 +5,14 @@
 .weak __errno_location
 .weak __h_errno_location
 .weak exit
+.weak __oct_record_initial_stack
 _start:
     xor %rbp, %rbp
+    /* The initial stack holds argc, argv, envp and the kernel's auxiliary
+       vector. dladdr needs argv[0] to name a static executable, so keep the
+       original stack pointer in a callee-saved register until the runtime has
+       recorded it. */
+    mov %rsp, %rbx
     mov (%rsp), %rdi
     lea 8(%rsp), %rsi
     lea 16(%rsp,%rdi,8), %rdx
@@ -15,6 +21,14 @@ _start:
     push %rdi
     push %rsi
     and $-16, %rsp
+    /* Optional: a freestanding program without the C runtime does not define
+       this hook. */
+    mov %rbx, %rdi
+    mov __oct_record_initial_stack@GOTPCREL(%rip), %rax
+    test %rax, %rax
+    jz .Linitial_stack_recorded
+    call *%rax
+.Linitial_stack_recorded:
     mov __oct_tls_initialize@GOTPCREL(%rip), %rax
     test %rax, %rax
     jz .Ltls_ready

@@ -13,6 +13,7 @@ DEFAULT_ELF = Path("user/rust/build/rust_hello_octagram.elf")
 ALLOWED_WEAK_UNDEFINED = {
     "__errno_location",
     "__h_errno_location",
+    "__oct_record_initial_stack",
     "__oct_tls_initialize",
     "exit",
 }

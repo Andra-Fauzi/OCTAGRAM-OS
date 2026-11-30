@@ -216,11 +216,19 @@ def main() -> int:
 
     try:
         guest_sysroot = os.environ.get("OCTAGRAM_GUEST_SYSROOT", "/toolchain")
+        # No --sysroot anywhere below: rustc derives it from dladdr() on its own
+        # ELF image, and that is what the static-binary dladdr implementation
+        # in user/runtime.c has to get right for a compile to start at all.
         tests = (
             (f"{guest_sysroot}/bin/rustc --version", re.compile(r"\brustc\s+\d"), "rustc"),
             (f"{guest_sysroot}/bin/cargo --version", re.compile(r"\bcargo\s+\d"), "cargo"),
             (
-                f"{guest_sysroot}/bin/rustc --sysroot {guest_sysroot} "
+                f"{guest_sysroot}/bin/rustc --print sysroot",
+                re.compile(rf"(?m)^{re.escape(guest_sysroot)}[ \t\r]*$"),
+                "sysroot",
+            ),
+            (
+                f"{guest_sysroot}/bin/rustc "
                 "--target x86_64-unknown-none --crate-type lib --emit=obj "
                 "/home/octagram/rust-none-core-smoke.rs -o /tmp/rust-none-core-smoke.o",
                 None,
@@ -246,7 +254,9 @@ def main() -> int:
             if marker < 0 or not wait_for_prompt(30, marker):
                 report_failure(monitor, label, "shell prompt did not return")
                 return 1
-            suffix = "COMPILE" if label == "none-core" else "VERSION"
+            suffix = {"none-core": "COMPILE", "sysroot": "SYSROOT"}.get(
+                label, "VERSION"
+            )
             print(f"TOOLCHAIN-{label.upper()}-{suffix}-PASS ({time.monotonic() - started:.0f}s)")
 
         print("OCTAGRAM-TOOLCHAIN-DISK-QEMU-PASS")

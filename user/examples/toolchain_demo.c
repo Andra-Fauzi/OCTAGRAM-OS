@@ -601,6 +601,10 @@ static void test_dladdr(void)
     Dl_info information;
     memset(&information, 0x5a, sizeof(information));
     int found = dladdr((const void *)(uintptr_t)&test_dladdr, &information);
+    /* Both kinds of program can attribute their own code: a static binary
+     * reads its PT_LOAD ranges from the auxiliary vector and names itself with
+     * argv[0]. rustc's default sysroot discovery depends on this. */
+    check(found != 0, "dladdr attributes an address in the executable");
     if (found) {
         check(information.dli_fname != NULL, "dladdr names the owning object");
         check(information.dli_fbase != NULL, "dladdr reports the load base");

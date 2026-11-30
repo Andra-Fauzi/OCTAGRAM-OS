@@ -65,6 +65,8 @@ on:
       - "tools/stage_octagram_toolchain.sh"
       - "tools/stage_rust_none_core.sh"
       - "tools/qemu_toolchain_disk_smoke_test.py"
+      - "tools/qemu_root_selection_test.py"
+      - "tools/qemu_kernel_self_build_test.py"
       - "tools/rust-none-core-smoke.rs"
       - "tools/stage_octagram_sysroot.py"
       - "tools/install-disk.sh"
@@ -113,6 +115,8 @@ on:
       - "tools/stage_octagram_toolchain.sh"
       - "tools/stage_rust_none_core.sh"
       - "tools/qemu_toolchain_disk_smoke_test.py"
+      - "tools/qemu_root_selection_test.py"
+      - "tools/qemu_kernel_self_build_test.py"
       - "tools/rust-none-core-smoke.rs"
       - "tools/stage_octagram_sysroot.py"
       - "tools/install-disk.sh"
@@ -205,6 +209,8 @@ jobs:
           sh -n tools/octagram-rust-linker.sh
           python3 -m py_compile tools/patch_rust_llvm_octagram.py
           python3 -m py_compile tools/qemu_toolchain_disk_smoke_test.py
+          python3 -m py_compile tools/qemu_root_selection_test.py
+          python3 -m py_compile tools/qemu_kernel_self_build_test.py
           python3 tools/patch_rust_llvm_octagram.py --self-test
           python3 -m py_compile tools/patch_openssl_src_octagram.py
           python3 tools/patch_openssl_src_octagram.py --self-test
@@ -1046,6 +1052,25 @@ jobs:
         run: |
           set -Eeuo pipefail
           sgdisk --verify "$IMAGE"
+
+          # Stage the kernel source tree and its vendored crates so the guest
+          # can run the M5 self-build gate with its own rustc and cargo.
+          self_build="$RUNNER_TEMP/octagram-self-build"
+          rm -rf "$self_build"
+          mkdir -p "$self_build/.cargo"
+          tar -C "$GITHUB_WORKSPACE" --exclude=target --exclude=.git \
+            -cf - kernel user firmware limine.conf | tar -C "$self_build" -xf -
+          cargo vendor --locked --manifest-path kernel/Cargo.toml \
+            "$self_build/vendor" > "$RUNNER_TEMP/octagram-self-build-vendor.toml"
+          test -d "$self_build/vendor/seq-macro"
+          cat > "$self_build/.cargo/config.toml" <<EOF
+          [source.crates-io]
+          replace-with = "vendored-sources"
+
+          [source.vendored-sources]
+          directory = "/opt/octagram-self-build/vendor"
+          EOF
+
           loop_device="$(sudo losetup --find --show --partscan "$IMAGE")"
           mount_dir="$(mktemp -d)"
           cleanup() {
@@ -1066,6 +1091,12 @@ jobs:
           test -x "$mount_dir/toolchain/bin/cargo"
           test -s "$mount_dir/toolchain/toolchain.json"
           sudo install -m 0644 tools/rust-none-core-smoke.rs "$mount_dir/home/octagram/rust-none-core-smoke.rs"
+          # The self-build tree keeps its repository-relative layout because the
+          # kernel embeds userland artifacts through ../../../user paths.
+          sudo mkdir -p "$mount_dir/opt"
+          sudo cp -R "$self_build" "$mount_dir/opt/octagram-self-build"
+          test -s "$mount_dir/opt/octagram-self-build/kernel/src/main.rs"
+          test -s "$mount_dir/opt/octagram-self-build/.cargo/config.toml"
           sync
           sudo umount "$mount_dir"
           sudo mount -o ro "$efi_partition" "$mount_dir"
@@ -1122,6 +1153,125 @@ jobs:
             exit 1
           }
           echo "QEMU-DISK-BOOT-AND-TOOLCHAIN-PASS"
+
+      - name: Build the kernel from source in the guest (M5 gate)
+        # M5 gate. This fails until the native toolchain also carries a linker
+        # for x86_64-unknown-none and proc-macro support for seq-macro; that is
+        # the capability the test is meant to measure, not test flakiness.
+        shell: bash
+        run: |
+          set -Eeuo pipefail
+          code="$(find /usr/share/OVMF -maxdepth 1 -type f \( -name 'OVMF_CODE_4M.fd' -o -name 'OVMF_CODE.fd' \) -print -quit)"
+          vars_template="$(find /usr/share/OVMF -maxdepth 1 -type f \( -name 'OVMF_VARS_4M.fd' -o -name 'OVMF_VARS.fd' \) -print -quit)"
+          test -s "$code" || { echo "OVMF code firmware not found"; exit 1; }
+          test -s "$vars_template" || { echo "OVMF vars template not found"; exit 1; }
+          cp "$vars_template" "$RUNNER_TEMP/OVMF_VARS-self-build.fd"
+          serial_log="$RUNNER_TEMP/octagram-self-build-serial.log"
+          monitor_socket="$RUNNER_TEMP/octagram-self-build-monitor.sock"
+          qemu-system-x86_64 \
+            -machine q35 -m 4G -display none \
+            -no-reboot -no-shutdown \
+            -drive if=pflash,unit=0,format=raw,readonly=on,file="$code" \
+            -drive if=pflash,unit=1,format=raw,file="$RUNNER_TEMP/OVMF_VARS-self-build.fd" \
+            -device ich9-ahci,id=ahci \
+            -drive if=none,id=osdisk,format=raw,file="$IMAGE" \
+            -device ide-hd,drive=osdisk,bus=ahci.0 \
+            -serial "file:$serial_log" \
+            -monitor "unix:$monitor_socket,server,nowait" \
+            >/tmp/qemu-self-build.stderr 2>&1 &
+          qemu_pid=$!
+          cleanup_qemu() {
+            kill "$qemu_pid" 2>/dev/null || true
+            wait "$qemu_pid" 2>/dev/null || true
+          }
+          trap cleanup_qemu EXIT
+          if ! MON="$monitor_socket" SERIAL="$serial_log" \
+               python3 tools/qemu_kernel_self_build_test.py; then
+            echo "QEMU stderr:"
+            cat /tmp/qemu-self-build.stderr 2>/dev/null || true
+            exit 1
+          fi
+          echo "QEMU-KERNEL-SELF-BUILD-PASS"
+
+      - name: Boot from USB storage and check SATA-first root selection
+        shell: bash
+        run: |
+          set -Eeuo pipefail
+          # The kernel only considers a disk whose root carries
+          # /etc/octagram-root, so the installed image is attached as a USB
+          # mass-storage device and must become usb0p2 on its own. Building an
+          # ISO keeps the boot medium separate from the claimed root.
+          make KARCH=x86_64 OCTAGRAM-x86_64.iso
+          iso="OCTAGRAM-x86_64.iso"
+          test -s "$iso"
+
+          usb_root_img="$RUNNER_TEMP/octagram-usb-root.img"
+          truncate -s 6G "$usb_root_img"
+          loop_device="$(sudo losetup --find --show --partscan "$usb_root_img")"
+          cleanup_usb_image() {
+            sudo losetup -d "$loop_device" 2>/dev/null || true
+          }
+          trap cleanup_usb_image EXIT
+          printf 'ERASE-%s\n' "$loop_device" |
+            sudo bash ./tools/install-disk.sh "$loop_device"
+          sudo losetup -d "$loop_device"
+          trap - EXIT
+
+          code="$(find /usr/share/OVMF -maxdepth 1 -type f \( -name 'OVMF_CODE_4M.fd' -o -name 'OVMF_CODE.fd' \) -print -quit)"
+          vars_template="$(find /usr/share/OVMF -maxdepth 1 -type f \( -name 'OVMF_VARS_4M.fd' -o -name 'OVMF_VARS.fd' \) -print -quit)"
+          test -s "$code" || { echo "OVMF code firmware not found"; exit 1; }
+          test -s "$vars_template" || { echo "OVMF vars template not found"; exit 1; }
+
+          usb_root_img_abs="$(readlink -f "$usb_root_img")"
+          image_abs="$(readlink -f "$IMAGE")"
+
+          # run_root_boot <label> <expected-root> [extra QEMU arguments...]
+          run_root_boot() {
+            local label="$1" expected="$2"
+            shift 2
+            local serial_log="$RUNNER_TEMP/octagram-$label-serial.log"
+            cp "$vars_template" "$RUNNER_TEMP/OVMF_VARS-$label.fd"
+            # The ISO boots the kernel so the claimed root is never the boot
+            # medium itself; bootindex=0 makes the firmware pick the CD first.
+            qemu-system-x86_64 \
+              -machine q35 -m 4G -display none \
+              -no-reboot -no-shutdown \
+              -drive if=pflash,unit=0,format=raw,readonly=on,file="$code" \
+              -drive if=pflash,unit=1,format=raw,file="$RUNNER_TEMP/OVMF_VARS-$label.fd" \
+              -device ich9-ahci,id=ahci \
+              -drive if=none,id=cd0,media=cdrom,readonly=on,format=raw,file="$iso" \
+              -device ide-cd,drive=cd0,bus=ahci.1,bootindex=0 \
+              "$@" \
+              -serial "file:$serial_log" \
+              >/tmp/qemu-$label.stderr 2>&1 &
+            local qemu_pid=$!
+            local status=0
+            if ! SERIAL="$serial_log" EXPECT_ROOT="$expected" \
+                 python3 tools/qemu_root_selection_test.py; then
+              status=1
+              echo "QEMU stderr:"
+              cat "/tmp/qemu-$label.stderr" 2>/dev/null || true
+            fi
+            kill "$qemu_pid" 2>/dev/null || true
+            wait "$qemu_pid" 2>/dev/null || true
+            return "$status"
+          }
+
+          echo "Scenario 1: installed root only on USB mass storage"
+          run_root_boot usb-only usb0p2 \
+            -device ich9-usb-ehci1,id=ehci \
+            -drive if=none,id=usbroot,format=raw,file="$usb_root_img_abs" \
+            -device usb-storage,drive=usbroot,bus=ehci.0
+
+          echo "Scenario 2: SATA installation and USB installation both present"
+          run_root_boot sata-first sata0p2 \
+            -drive if=none,id=osdisk,format=raw,file="$image_abs" \
+            -device ide-hd,drive=osdisk,bus=ahci.0 \
+            -device ich9-usb-ehci1,id=ehci \
+            -drive if=none,id=usbroot,format=raw,file="$usb_root_img_abs" \
+            -device usb-storage,drive=usbroot,bus=ehci.0
+
+          echo "QEMU-USB-ROOT-AND-SATA-FIRST-PASS"
 
       - name: Compress the disk image
         run: zstd -T0 -3 -f "$IMAGE" -o octagram-toolchain-disk.img.zst

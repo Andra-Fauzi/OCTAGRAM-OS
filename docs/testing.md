@@ -77,6 +77,22 @@ Debian/Ubuntu: `lld`).
   kompilasi dan eksekusi overflow builtins, kompilasi/inspeksi byte XGETBV
   tanpa menjalankan instruksinya, link dan eksekusi bootstrap libm dari
   `libc.a`.
+- `tools/qemu_kernel_self_build_test.py` adalah gate M5: di guest ia menjalankan
+  `cargo build --offline --locked --target x86_64-unknown-none` atas source
+  kernel yang di-stage di `/opt/octagram-self-build` (repo layout utuh plus
+  dependency yang di-vendor), lalu mewajibkan exit 0 dan artefak
+  `octagram-kernel` non-kosong. Gate ini **memang merah** sampai toolchain
+  native punya linker untuk `x86_64-unknown-none` (image hanya membawa `tcc`;
+  bootstrap rustc memakai `lld = false` dan tidak men-stage `rust-lld`/`ld`) dan
+  dukungan proc-macro untuk dependency `seq-macro`. Kegagalannya menunjukkan
+  celah kemampuan itu, bukan flakiness.
+- `tools/qemu_root_selection_test.py` memeriksa device root yang dipilih kernel
+  dari log serial (`[rootfs] persistent EXT2 root selected from ...`). Jalankan
+  dengan `SERIAL=... EXPECT_ROOT=usb0p2` (atau `sata0p2`); device lain selain
+  `EXPECT_ROOT`, termasuk fallback `volatile RAMFS`, membuat tes gagal. CI
+  memakainya dua kali: ISO boot dengan image hasil `install-disk.sh` hanya di
+  `usb-storage` (harus `usb0p2`), lalu dengan instalasi SATA ditambahkan (harus
+  `sata0p2`) untuk membuktikan SATA tetap menang.
 - `tools/qemu_ext2_persistence_test.py` menguji penyimpanan source di EXT2:
   format disk kedua dengan `mkfs.ext2` native, mount, tulis berkas, pipeline,
   redirection, `mv`, unmount, `system_reset` lewat monitor, lalu mount ulang

@@ -3302,3 +3302,28 @@ ronde ini. Probe guest tetap belum dijalankan di QEMU.
 `llvm::sys::fs::disk_space` dan penyetelan timestamp belum bekerja; exception
 C++ tetap tidak didukung; dan hambatan terbesarnya bukan libc melainkan memori
 (heap kernel statis 32 MiB di `kernel/src/memory/heap.rs`).
+
+## 110. Gate self-build kernel di QEMU (30 November 2026)
+
+`tools/qemu_kernel_self_build_test.py` menambahkan gate M5 yang mengukur
+kemampuan sebenarnya: di guest, `cargo` native membangun crate kernel dari
+source dengan `--offline --locked --target x86_64-unknown-none`, lalu harness
+mewajibkan exit 0 dan artefak `octagram-kernel` yang tidak kosong. Image
+membawa pohon source kernel dengan layout repo utuh (kernel butuh
+`../../../user/...` dan `../../../firmware/...` lewat `include_bytes!`) plus
+dependency crates.io yang di-vendor dengan `cargo vendor` pada tahap image.
+
+Gate ini sengaja **diharapkan merah** pada keadaan sekarang, dan kegagalannya
+menunjuk dua celah toolchain native yang belum ada:
+
+1. **Linker `x86_64-unknown-none`.** Image hanya membawa `tcc`; bootstrap rustc
+   dibangun dengan `lld = false`, dan `stage_octagram_toolchain.sh` tidak
+   men-stage `rust-lld` maupun `ld`, jadi langkah link kernel tidak punya
+   program yang bisa dipanggil.
+2. **Proc-macro.** `kernel/src/arch/x86_64/{idt,interrupt}.rs` memakai
+   `seq!` dari crate proc-macro `seq-macro`; cargo harus membangun dan
+   memuat `.so` proc-macro untuk host `x86_64-unknown-octagram`.
+
+Keduanya adalah pekerjaan M5 (port langkah build kernel) dan M4 (proc-macro
+runtime), bukan perbaikan tes. Dokumentasi jalankan manual ada di
+`docs/testing.md`.

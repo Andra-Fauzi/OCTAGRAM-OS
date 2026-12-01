@@ -264,10 +264,16 @@ yang disediakan di atas.
   `SIGINT` yang tidak dijawab `x.py` dieskalasi ke `SIGTERM` lalu `SIGKILL`
   (default 120 + 60 detik) dan anak prosesnya ditunggu, jadi run selalu
   berakhir dengan checkpoint tersimpan, bukan dengan job yang dibunuh di jam
-  keenam. Sebelum checkpoint disimpan, `build/<host>/stage0` dan
-  `stage0-sysroot` dibuang: keduanya disalin ulang dari toolchain rustup yang
-  dipin di run berikutnya dan tidak memengaruhi fingerprint cargo, sehingga
-  checkpoint rustc lebih kecil dan muat di kuota cache 10 GB repo.
+  keenam. Sebelum checkpoint disimpan, `build/*/stage0` dan `build/*/stage0-sysroot`
+  dibuang: keduanya salinan toolchain rustup yang dipin, disalin/di-link ulang
+  di run berikutnya, dan tidak memengaruhi fingerprint cargo. Glob dipakai
+  karena stage0 berada di bawah triple build (`build/x86_64-unknown-linux-gnu/`),
+  bukan `build/<host>/` — path lama itu tidak cocok di cross bootstrap dan
+  menyisakan sekitar 2 GB toolchain di setiap checkpoint. `build/bootstrap`,
+  `build/tmp`, `build/octagram-fetch-*`, `build/*/doc`, dan `build/*/test` juga
+  dibuang. Ukuran akhirnya dicetak sebagai `CHECKPOINT-SIZE: ... MiB used of a
+  ... MiB budget` dengan batas `OCTAGRAM_CHECKPOINT_LIMIT_MB` (default 6144 MiB);
+  checkout rust sendiri terukur 802 MB, jadi sisanya stage1/stage2.
   Checkpoint tidak hanya disimpan saat berhenti di budget: bootstrap yang gagal
   (`failed`) dan job yang dibatalkan (`cancelled`, misalnya push baru yang
   menggantikan run ini lewat concurrency group) juga meninggalkan tree yang bisa

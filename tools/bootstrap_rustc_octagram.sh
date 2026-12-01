@@ -185,22 +185,75 @@ write_state() {
 EOF
 }
 
-# The checkpoint travels through the 10 GB repository cache quota, so leave
-# behind what the next run rebuilds in a couple of minutes: build/<host>/stage0
-# and stage0-sysroot are copies of the pinned rustup toolchain (the sysroot is
-# linked from it on every run). Bootstrap's stamps are content hashes and cargo
-# fingerprints track source and rlib mtimes, not the stage0 binaries, so the
-# stage1/stage2 progress in the same tree stays valid and only stage0 is copied
-# again.
-prune_checkpoint() {
-    for dir in stage0 stage0-sysroot; do
-        path=$rust_checkout/build/$HOST/$dir
-        if [ -d "$path" ]; then
-            echo "dropping build/$HOST/$dir from the checkpoint (reinstalled from the pinned toolchain)"
-            rm -rf "$path"
-        fi
-    done
+# The checkpoint travels through the 10 GB repository cache quota, which it
+# shares with the libLLVM checkpoints, so it may only carry what the next run
+# cannot rebuild cheaply.
+#
+# stage0 and stage0-sysroot are copies of the pinned rustup toolchain (stage0 is
+# copied and stage0-sysroot is linked from it on every run). They live under the
+# *build* triple, not under $HOST: the old build/$HOST/stage0 path matched
+# nothing in a cross bootstrap and left the whole copied toolchain in every
+# checkpoint. Bootstrap's stamps are content hashes and cargo fingerprints
+# track source and rlib mtimes, not the stage0 binaries, so the stage1/stage2
+# progress in the same tree stays valid.
+#
+# build/bootstrap is the driver x.py rebuilds in about a minute, build/tmp and
+# build/octagram-fetch-* are downloads, and doc/test are not produced at all.
+# None of them is an input to a bootstrap stamp.
+#
+# >>> checkpoint management
+# Uncompressed ceiling for the tree. The cache entry is the compressed archive
+# and has to fit the repository's 10 GB quota next to the libLLVM caches, so
+# keep a documented margin; override with OCTAGRAM_CHECKPOINT_LIMIT_MB.
+checkpoint_limit_mb=${OCTAGRAM_CHECKPOINT_LIMIT_MB:-6144}
+
+drop_checkpoint_dir() {
+    path=$1
+    [ -d "$path" ] || return 0
+    size=$(du -sh "$path" 2>/dev/null | awk '{print $1}')
+    echo "dropping ${path#"$rust_checkout"/} (${size:-?}) from the checkpoint; the next run recreates it"
+    rm -rf "$path"
 }
+
+checkpoint_size_mb() {
+    size=$(du -sm "$rust_checkout" 2>/dev/null | awk '{print $1}')
+    echo "${size:-0}"
+}
+
+prune_checkpoint() {
+    for path in "$rust_checkout"/build/*/stage0*; do
+        drop_checkpoint_dir "$path"
+    done
+    drop_checkpoint_dir "$rust_checkout/build/bootstrap"
+    drop_checkpoint_dir "$rust_checkout/build/tmp"
+    for path in "$rust_checkout"/build/octagram-fetch-*; do
+        drop_checkpoint_dir "$path"
+    done
+    for path in "$rust_checkout"/build/*/doc "$rust_checkout"/build/*/test; do
+        drop_checkpoint_dir "$path"
+    done
+
+    limit=$checkpoint_limit_mb
+    size=$(checkpoint_size_mb)
+    if [ "$size" -gt "$limit" ]; then
+        echo "checkpoint is ${size} MiB, above the ${limit} MiB budget; largest entries:"
+        du -sm "$rust_checkout"/.git "$rust_checkout"/src "$rust_checkout"/build/* 2>/dev/null \
+            | sort -n | tail -n 10 || true
+        # Last resort: std-only stage directories, when this bootstrap layout
+        # keeps them separate. They are rebuilt from the compiler stages that
+        # stay in the checkpoint; stage1/stage2 themselves are the progress and
+        # are never dropped here.
+        for path in "$rust_checkout"/build/*/stage1-std "$rust_checkout"/build/*/stage2-std; do
+            drop_checkpoint_dir "$path"
+        done
+        size=$(checkpoint_size_mb)
+    fi
+    echo "CHECKPOINT-SIZE: ${size} MiB used of a ${limit} MiB budget (${rust_checkout})"
+    if [ "$size" -gt "$limit" ]; then
+        echo "warning: checkpoint is still above the budget; raise OCTAGRAM_CHECKPOINT_LIMIT_MB or the repository cache eviction limit, or the cache save will be refused" >&2
+    fi
+}
+# <<< checkpoint management
 
 # A budget stop must always end with the state file written and the tree quiet:
 # GitHub kills the job at six hours without running the checkpoint save step, so

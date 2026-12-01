@@ -809,6 +809,11 @@ jobs:
         if: env.RUSTC_MODE == 'full'
         env:
           FRESH_BUILD: ${{ inputs.fresh_build }}
+          # Uncompressed ceiling for the checkpoint tree; the cache entry is the
+          # compressed archive and shares the repository's 10 GB quota with the
+          # libLLVM caches. Override with a repository variable if the tree
+          # needs more room.
+          OCTAGRAM_CHECKPOINT_LIMIT_MB: ${{ vars.OCTAGRAM_CHECKPOINT_LIMIT_MB || '6144' }}
         run: |
           set -euo pipefail
           args=(--llvm-prefix "build/toolchain/llvm-$LLVM_VERSION-octagram"
@@ -871,6 +876,9 @@ jobs:
           if [ -d build/toolchain/rust/build ]; then
             echo "present=true" >> "$GITHUB_OUTPUT"
             du -sh build/toolchain/rust || true
+            echo "checkpoint contents (MiB, after prune):"
+            du -sm build/toolchain/rust/.git build/toolchain/rust/src \
+                  build/toolchain/rust/build/* 2>/dev/null | sort -n | tail -n 10 || true
           else
             echo "present=false" >> "$GITHUB_OUTPUT"
           fi

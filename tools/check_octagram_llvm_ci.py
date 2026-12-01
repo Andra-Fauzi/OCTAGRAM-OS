@@ -280,6 +280,19 @@ def main() -> int:
         "prune_checkpoint",
         "bootstrap_rustc_octagram.sh must prune the checkpoint before saving it",
     )
+    # stage0 lives under the *build* triple, so pruning build/$HOST/stage0 only
+    # matched nothing in a cross bootstrap and left the copied toolchain in
+    # every checkpoint. The glob is the contract.
+    require(
+        bootstrap,
+        '"$rust_checkout"/build/*/stage0',
+        "prune_checkpoint must drop stage0 under the build triple, not only under $HOST",
+    )
+    require(
+        bootstrap,
+        "CHECKPOINT-SIZE:",
+        "bootstrap_rustc_octagram.sh must report the checkpoint size against its budget",
+    )
     require(
         bootstrap,
         "submodules = false",

@@ -289,18 +289,38 @@ karena clone baru akan mengembalikan mtime sumber ke waktu sekarang dan memaksa
 cargo membangun ulang seluruh tree; `.git` juga harus ikut karena bootstrap
 menghitung stempel build dari `git diff`/`git status`.
 
-Supaya checkpoint itu muat di kuota **10 GB per repo**, `prune_checkpoint`
-membuang `build/<host>/stage0` dan `stage0-sysroot` sebelum menulis state
-`incomplete`/`cancelled`. Keduanya salinan toolchain rustup yang dipin: stage0 disalin ulang
-ke `build/<host>/stage0` dan `stage0-sysroot` diisi ulang dari
-`initial_sysroot` setiap run, dan keduanya tidak dipakai sebagai input
-fingerprint cargo maupun stempel bootstrap (yang berbasis hash isi). Jadi
-stage1/stage2 yang sudah selesai tetap valid dan run berikutnya hanya menyalin
-ulang stage0. Sisa tree (`build/tmp`, `stage1*`, `stage2*`, checkout, `.git`)
-tetap ikut karena itulah progres build-nya. Setiap run tetap menulis key baru
-(key cache tidak bisa ditimpa), dan saat kuota penuh GitHub membuang entri yang
-paling lama dipakai; kalau beberapa generasi masih tidak muat, naikkan *Cache
-size eviction limit* di Settings → Actions.
+Supaya checkpoint itu muat di kuota **10 GB per repo** (dipakai bersama
+checkpoint libLLVM), `prune_checkpoint` membuang bagian yang dibuat ulang
+setiap run sebelum state ditulis:
+
+- `build/*/stage0` dan `build/*/stage0-sysroot` — salinan toolchain rustup yang
+  dipin. Letaknya di bawah triple **build** (`build/x86_64-unknown-linux-gnu/`),
+  bukan `build/<host>/`; glob `build/*/` dipakai karena path lama
+  `build/<host>/stage0` tidak cocok di cross bootstrap dan meninggalkan seluruh
+  salinan toolchain (±2 GB) di dalam checkpoint.
+- `build/bootstrap` (driver x.py, dibangun ulang sekitar satu menit),
+  `build/tmp` dan `build/octagram-fetch-*` (unduhan), serta `build/*/doc` dan
+  `build/*/test` (tidak dibangun).
+
+Tidak ada yang menjadi input stempel bootstrap (stempel berbasis hash isi,
+fingerprint cargo berbasis mtime sumber/rlib), jadi stage1/stage2 tetap valid
+dan run berikutnya hanya menyalin ulang stage0.
+
+Ukuran acuannya: checkout hasil `git clone --filter=blob:none` + pin + dua
+submodule terukur **802 MB** (`.git` 536 MB, worktree 266 MB); sisanya
+stage1/stage2. `prune_checkpoint` mencetak `CHECKPOINT-SIZE: <n> MiB used of a
+<limit> MiB budget` dan memakai batas `OCTAGRAM_CHECKPOINT_LIMIT_MB` (default
+**6144 MiB**, bisa di-override lewat repository variable bernama sama). Kalau
+setelah prune masih di atas batas, `build/*/stage1-std` dan
+`build/*/stage2-std` dibuang lebih dulu — keduanya dibangun ulang dalam
+hitungan menit dari stage compiler yang tetap disimpan — dan kalau masih di
+atas batas script menulis warning supaya penyebab save yang ditolak kelihatan.
+Step `Check for a rustc checkpoint to save` juga mencetak rincian MiB per
+direktori.
+
+Setiap run tetap menulis key baru (key cache tidak bisa ditimpa), dan saat kuota
+penuh GitHub membuang entri yang paling lama dipakai; kalau beberapa generasi
+masih tidak muat, naikkan *Cache size eviction limit* di Settings → Actions.
 
 Checkpoint rustc disimpan untuk tiga akhir yang bisa dilanjutkan: berhenti di
 budget (`incomplete`), gagal (`failed`), dan dibatalkan (`cancelled`).

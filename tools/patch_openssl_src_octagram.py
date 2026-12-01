@@ -3,9 +3,9 @@
 
 OpenSSL's Configure target for the OCTAGRAM x86_64 ABI uses the Linux
 x86_64 profile, while the actual compiler, archiver and headers come from
-OCTAGRAM's cross toolchain. The patch also adds an OpenSSL-local strings.h
-shim for its unconditional Unix include; it does not change the OCTAGRAM
-sysroot, use host Linux OpenSSL libraries, or invalidate the LLVM input stamp.
+OCTAGRAM's cross toolchain. OpenSSL uses OCTAGRAM's sysroot `<strings.h>`;
+any older local shim is removed. This does not use host Linux OpenSSL
+libraries or invalidate the LLVM input stamp.
 """
 
 from __future__ import annotations
@@ -19,11 +19,9 @@ from pathlib import Path
 OPENSSL_SRC_VERSION = "300.6.1+3.6.3"
 OLD_TARGET_ENTRY = '            "x86_64-unknown-linux-gnu" => "linux-x86_64",'
 
-# OpenSSL's e_os.h unconditionally includes <strings.h> on Unix. OCTAGRAM's
-# toolchain sysroot currently exposes strncasecmp through string.h but does not
-# ship the separate POSIX strings.h header. Keep this shim inside the vendored
-# OpenSSL source tree so the sysroot and LLVM build inputs remain untouched.
-OPENSSL_STRINGS_SHIM = """#ifndef OCTAGRAM_OPENSSL_STRINGS_H
+# Older revisions of this script wrote an OpenSSL-local strings.h shim.
+# Keep its exact contents only to identify and safely remove that obsolete file.
+LEGACY_OPENSSL_STRINGS_SHIM = """#ifndef OCTAGRAM_OPENSSL_STRINGS_H
 #define OCTAGRAM_OPENSSL_STRINGS_H
 
 #include <string.h>
@@ -112,9 +110,6 @@ def patch_package(package: Path) -> bool:
     if changed:
         source_file.write_text(patched, encoding="utf-8")
 
-    # openssl-src copies this directory to OUT_DIR before invoking Configure,
-    # so the compatibility header remains local to its vendored OpenSSL build
-    # and never leaks into the OCTAGRAM sysroot or the LLVM build fingerprint.
     openssl_include = package / "openssl" / "include"
     if not openssl_include.is_dir():
         raise SystemExit(
@@ -122,14 +117,12 @@ def patch_package(package: Path) -> bool:
         )
     strings_header = openssl_include / "strings.h"
     if strings_header.exists():
-        existing_header = strings_header.read_text(encoding="utf-8")
-        if existing_header != OPENSSL_STRINGS_SHIM:
+        if strings_header.read_text(encoding="utf-8") != LEGACY_OPENSSL_STRINGS_SHIM:
             raise SystemExit(
-                f"unexpected pre-existing OpenSSL strings.h shim: {strings_header}; "
-                "refusing to overwrite unreviewed source"
+                f"unexpected OpenSSL include/strings.h: {strings_header}; "
+                "refusing to touch unreviewed source"
             )
-    else:
-        strings_header.write_text(OPENSSL_STRINGS_SHIM, encoding="utf-8")
+        strings_header.unlink()
         changed = True
 
     # Cargo re-extracts a package if its marker is missing or empty. Preserve
@@ -163,8 +156,8 @@ def main() -> int:
             raise SystemExit("openssl-src self-test did not add the OCTAGRAM mapping")
         if AFALG_OPTION not in patched:
             raise SystemExit("openssl-src self-test did not drop the AF_ALG engine")
-        if "strncasecmp(left, right, (size_t)-1)" not in OPENSSL_STRINGS_SHIM:
-            raise SystemExit("OpenSSL strings.h shim is missing the OCTAGRAM strncasecmp adapter")
+        if "strncasecmp(left, right, (size_t)-1)" not in LEGACY_OPENSSL_STRINGS_SHIM:
+            raise SystemExit("legacy strings.h shim constant is corrupted")
         print("RUST-OPENSSL-SRC-OCTAGRAM-PATCH-SELF-TEST-PASS")
         return 0
 
@@ -185,7 +178,7 @@ def main() -> int:
     print(
         "RUST-OPENSSL-SRC-OCTAGRAM-PATCH-PASS: "
         f"checked {len(packages)} source tree(s), patched {changed}; "
-        "x86_64 OCTAGRAM uses the cross-compiler, OpenSSL's linux-x86_64 Configure profile, and a build-local strings.h adapter"
+        "x86_64 OCTAGRAM uses the cross-compiler, OpenSSL's linux-x86_64 Configure profile, and the sysroot strings.h"
     )
     return 0
 

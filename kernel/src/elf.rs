@@ -9199,7 +9199,11 @@ fn syscall_pipe2(pipefd: u64, flags: u64) -> Result<u64, i32> {
             ..
         } = &mut *process;
         let fds = install_pipe_descriptors(descriptors, descriptor_flags, read_end, write_end)?;
-        let stored = (flags & ALLOWED) as u32;
+        // O_NONBLOCK is a file-status flag and keeps its open-flag bit.
+        // O_CLOEXEC is a descriptor flag: execve checks FD_CLOEXEC, not the
+        // O_CLOEXEC value from pipe2's argument.
+        let stored = (flags & O_NONBLOCK) as u32
+            | if flags & O_CLOEXEC != 0 { FD_CLOEXEC } else { 0 };
         descriptor_flags[fds.0] |= stored;
         descriptor_flags[fds.1] |= stored;
         fds

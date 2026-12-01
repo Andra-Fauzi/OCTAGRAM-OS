@@ -41,6 +41,7 @@ def serial_text() -> str:
 
 
 PROMPT = re.compile(r"octagram:[^\n]*\$ ")
+NONZERO_EXIT = re.compile(r"program exited with status (?!0\\b)\\d+")
 
 
 class Progress:
@@ -69,11 +70,18 @@ def last_line(text: str) -> str:
     return "<no output>"
 
 
-def wait_until(check, offset: int, timeout: int, label: str) -> bool:
-    """Poll the serial log until check(text_after_offset) holds or time runs out.
+def wait_until(
+    check,
+    offset: int,
+    timeout: int,
+    label: str,
+    abort: re.Pattern[str] | None = None,
+) -> bool:
+    """Poll the serial log until check holds, an abort pattern appears, or time runs out.
 
     A heartbeat is printed every HEARTBEAT_SECONDS so the CI log shows whether
-    the guest is slow (serial still growing) or stuck (serial silent).
+    the guest is slow (serial still growing) or stuck (serial silent). A guest
+    process that has already exited unsuccessfully is reported immediately.
     """
     start = time.monotonic()
     deadline = start + timeout
@@ -84,6 +92,14 @@ def wait_until(check, offset: int, timeout: int, label: str) -> bool:
         text = full[offset:]
         if check(text):
             return True
+        if abort is not None:
+            failure = abort.search(text)
+            if failure is not None:
+                print(
+                    f"[smoke] aborting {label}: guest {failure.group(0)}",
+                    flush=True,
+                )
+                return False
         now = time.monotonic()
         if now >= deadline:
             return False
@@ -97,7 +113,6 @@ def wait_until(check, offset: int, timeout: int, label: str) -> bool:
             next_beat += HEARTBEAT_SECONDS
         time.sleep(0.25)
 
-
 def wait_for_prompt(timeout: int, offset: int = 0) -> bool:
     # The kernel keeps logging (USB hotplug, ...) after the prompt, so the
     # serial log does not end with it; look for a prompt after `offset`.
@@ -105,12 +120,30 @@ def wait_for_prompt(timeout: int, offset: int = 0) -> bool:
 
 
 def wait_for_pattern(pattern: re.Pattern[str], offset: int, timeout: int) -> bool:
-    return wait_until(lambda text: pattern.search(text) is not None, offset, timeout, f"/{pattern.pattern}/")
+    return wait_until(
+        lambda text: pattern.search(text) is not None,
+        offset,
+        timeout,
+        f"/{pattern.pattern}/",
+        abort=NONZERO_EXIT,
+    )
 
 
 def wait_for_text(value: str, offset: int, timeout: int) -> bool:
-    return wait_until(lambda text: value in text, offset, timeout, repr(value))
+    return wait_until(
+        lambda text: value in text,
+        offset,
+        timeout,
+        repr(value),
+        abort=NONZERO_EXIT,
+    )
 
+
+def command_failure(offset: int, fallback: str) -> str:
+    failure = NONZERO_EXIT.search(serial_text()[offset:])
+    if failure is not None:
+        return f"guest command {failure.group(0)}"
+    return fallback
 
 def connect_monitor() -> socket.socket:
     monitor = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
@@ -219,22 +252,28 @@ def main() -> int:
         # No --sysroot anywhere below: rustc derives it from dladdr() on its own
         # ELF image, and that is what the static-binary dladdr implementation
         # in user/runtime.c has to get right for a compile to start at all.
-        tests = (
-            (f"{guest_sysroot}/bin/rustc --version", re.compile(r"\brustc\s+\d"), "rustc"),
-            (f"{guest_sysroot}/bin/cargo --version", re.compile(r"\bcargo\s+\d"), "cargo"),
+        tests = [
+            (f"{guest_sysroot}/bin/rustc --version", re.compile(r"\\brustc\\s+\\d"), "rustc"),
+            (f"{guest_sysroot}/bin/cargo --version", re.compile(r"\\bcargo\\s+\\d"), "cargo"),
             (
                 f"{guest_sysroot}/bin/rustc --print sysroot",
-                re.compile(rf"(?m)^{re.escape(guest_sysroot)}[ \t\r]*$"),
+                re.compile(rf"(?m)^{re.escape(guest_sysroot)}[ \\t\\r]*$"),
                 "sysroot",
             ),
-            (
-                f"{guest_sysroot}/bin/rustc "
-                "--target x86_64-unknown-none --crate-type lib --emit=obj "
-                "/home/octagram/rust-none-core-smoke.rs -o /tmp/rust-none-core-smoke.o",
-                None,
-                "none-core",
-            ),
-        )
+        ]
+        # The artifact-only workflow checks the critical executable startup path
+        # without spending extra TCG time compiling a crate. The regular workflow
+        # keeps the no_std compile probe enabled.
+        if os.environ.get("OCTAGRAM_FAST_SMOKE") != "1":
+            tests.append(
+                (
+                    f"{guest_sysroot}/bin/rustc "
+                    "--target x86_64-unknown-none --crate-type lib --emit=obj "
+                    "/home/octagram/rust-none-core-smoke.rs -o /tmp/rust-none-core-smoke.o",
+                    None,
+                    "none-core",
+                )
+            )
         for command, version_pattern, label in tests:
             started = time.monotonic()
             offset = len(serial_text())
@@ -244,11 +283,20 @@ def main() -> int:
                 version_pattern, offset, EXEC_TIMEOUT
             ):
                 report_failure(
-                    monitor, label, f"expected compiler output not observed within {EXEC_TIMEOUT}s"
+                    monitor,
+                    label,
+                    command_failure(
+                        offset,
+                        f"expected compiler output not observed within {EXEC_TIMEOUT}s",
+                    ),
                 )
                 return 1
             if not wait_for_text("program exited with status 0", offset, EXEC_TIMEOUT):
-                report_failure(monitor, label, "command did not exit successfully")
+                report_failure(
+                    monitor,
+                    label,
+                    command_failure(offset, "command did not exit successfully"),
+                )
                 return 1
             marker = serial_text().find("program exited with status 0", offset)
             if marker < 0 or not wait_for_prompt(30, marker):

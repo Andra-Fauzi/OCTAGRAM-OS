@@ -7,6 +7,7 @@ extern "C" {
 
 #include <locale.h>
 #include <stddef.h>
+#include <strings.h> /* strcasecmp/strncasecmp: match glibc/musl <string.h> compatibility */
 
 void *memcpy(void *destination, const void *source, size_t count);
 void *memmove(void *destination, const void *source, size_t count);
@@ -27,7 +28,6 @@ size_t strxfrm_l(char *destination, const char *source, size_t count, locale_t l
 size_t strcspn(const char *text, const char *reject);
 int strcmp(const char *left, const char *right);
 int strncmp(const char *left, const char *right, size_t count);
-int strncasecmp(const char *left, const char *right, size_t count);
 char *strchr(const char *text, int character);
 char *strrchr(const char *text, int character);
 char *strpbrk(const char *text, const char *accept);

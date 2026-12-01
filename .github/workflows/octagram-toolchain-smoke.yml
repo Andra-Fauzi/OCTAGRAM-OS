@@ -1,0 +1,129 @@
+name: OCTAGRAM toolchain smoke (artifact-only)
+
+# Re-run the guest-side rustc/Cargo checks against an already-built disk image.
+# This deliberately does not build LLVM, rustc, Cargo, the kernel, or the image.
+on:
+  workflow_dispatch:
+    inputs:
+      artifact_run_id:
+        description: "Run ID of an OCTAGRAM native-toolchain run that uploaded octagram-toolchain-disk"
+        required: true
+        type: string
+      compile_probe:
+        description: "Also compile the no_std target probe (slower)"
+        required: false
+        type: boolean
+        default: false
+
+permissions:
+  actions: read
+  contents: read
+
+concurrency:
+  group: octagram-toolchain-smoke-${{ inputs.artifact_run_id }}
+  cancel-in-progress: true
+
+jobs:
+  toolchain-smoke:
+    name: Test existing OCTAGRAM toolchain artifact
+    runs-on: ubuntu-latest
+    timeout-minutes: 100
+    env:
+      IMAGE: octagram-toolchain-disk.img
+      OCTAGRAM_BOOT_TIMEOUT: "600"
+      OCTAGRAM_EXEC_TIMEOUT: "1800"
+      # Fast mode still runs rustc --version, cargo --version, and
+      # rustc --print sysroot (the dladdr regression check). The optional
+      # compile_probe input adds the no_std target compilation smoke test.
+      OCTAGRAM_FAST_SMOKE: ${{ inputs.compile_probe && '0' || '1' }}
+    steps:
+      - name: Checkout test harness
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.ref }}
+
+      - name: Validate source workflow run ID
+        env:
+          ARTIFACT_RUN_ID: ${{ inputs.artifact_run_id }}
+        run: |
+          set -euo pipefail
+          [[ "$ARTIFACT_RUN_ID" =~ ^[0-9]+$ ]] || {
+            echo "artifact_run_id must be a numeric GitHub Actions run ID" >&2
+            exit 1
+          }
+          echo "Testing OCTAGRAM disk artifact from workflow run $ARTIFACT_RUN_ID"
+
+      - name: Install QEMU, OVMF and zstd
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends qemu-system-x86 ovmf zstd python3
+
+      - name: Download the existing OCTAGRAM toolchain disk image
+        uses: actions/download-artifact@v4
+        with:
+          name: octagram-toolchain-disk
+          run-id: ${{ inputs.artifact_run_id }}
+          repository: ${{ github.repository }}
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+          path: .
+
+      - name: Decompress the toolchain disk image
+        run: |
+          set -euo pipefail
+          test -s octagram-toolchain-disk.img.zst || {
+            echo "The selected run has no octagram-toolchain-disk artifact." >&2
+            exit 1
+          }
+          zstd -d -f octagram-toolchain-disk.img.zst -o "$IMAGE"
+          rm -f octagram-toolchain-disk.img.zst
+          test -s "$IMAGE"
+          ls -lh "$IMAGE"
+
+      - name: Boot OCTAGRAM and test rustc/Cargo
+        shell: bash
+        run: |
+          set -Eeuo pipefail
+          code="$(find /usr/share/OVMF -maxdepth 1 -type f \\( -name 'OVMF_CODE_4M.fd' -o -name 'OVMF_CODE.fd' \\) -print -quit)"
+          vars_template="$(find /usr/share/OVMF -maxdepth 1 -type f \\( -name 'OVMF_VARS_4M.fd' -o -name 'OVMF_VARS.fd' \\) -print -quit)"
+          test -s "$code" || { echo "OVMF code firmware not found"; exit 1; }
+          test -s "$vars_template" || { echo "OVMF vars template not found"; exit 1; }
+          cp "$vars_template" "$RUNNER_TEMP/OVMF_VARS.fd"
+          boot_log="$RUNNER_TEMP/octagram-qemu-debugcon.log"
+          serial_log="$RUNNER_TEMP/octagram-qemu-serial.log"
+          monitor_socket="$RUNNER_TEMP/octagram-qemu-monitor.sock"
+          qemu-system-x86_64 \
+            -machine q35 -m 4G -display none \
+            -no-reboot -no-shutdown \
+            -drive if=pflash,unit=0,format=raw,readonly=on,file="$code" \
+            -drive if=pflash,unit=1,format=raw,file="$RUNNER_TEMP/OVMF_VARS.fd" \
+            -device ich9-ahci,id=ahci \
+            -drive if=none,id=osdisk,format=raw,file="$IMAGE" \
+            -device ide-hd,drive=osdisk,bus=ahci.0 \
+            -device qemu-xhci,id=xhci -device usb-kbd,bus=xhci.0 \
+            -serial "file:$serial_log" \
+            -monitor "unix:$monitor_socket,server,nowait" \
+            -debugcon "file:$boot_log" -global isa-debugcon.iobase=0xe9 \
+            >/tmp/qemu-toolchain-smoke.stderr 2>&1 &
+          qemu_pid=$!
+          cleanup_qemu() {
+            kill "$qemu_pid" 2>/dev/null || true
+            wait "$qemu_pid" 2>/dev/null || true
+          }
+          trap cleanup_qemu EXIT
+          if ! MON="$monitor_socket" SERIAL="$serial_log" \
+               python3 tools/qemu_toolchain_disk_smoke_test.py; then
+            echo "QEMU stderr:"
+            cat /tmp/qemu-toolchain-smoke.stderr 2>/dev/null || true
+            echo "QEMU serial:"
+            tail -200 "$serial_log" 2>/dev/null || true
+            echo "QEMU debugcon:"
+            tail -200 "$boot_log" 2>/dev/null || true
+            exit 1
+          fi
+          grep -q 'OCTAGRAM_QEMU_BOOT_OK' "$boot_log" || {
+            echo "Kernel boot marker missing from debugcon"
+            cat "$boot_log" 2>/dev/null || true
+            exit 1
+          }
+          echo "OCTAGRAM-TOOLCHAIN-ARTIFACT-SMOKE-PASS"

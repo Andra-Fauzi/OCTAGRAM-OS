@@ -1335,6 +1335,19 @@ fn copy_stream(vfs: &mut Vfs, source: &str, target: &str) -> Result<(), FsError>
     if metadata.node_type != NodeType::File {
         return Err(FsError::IsDirectory);
     }
+    // Overwriting has to replace the file, not create it: both filesystems
+    // refuse a name that already exists, and a shorter copy over a longer file
+    // would otherwise leave the old tail behind.
+    match vfs.metadata(target) {
+        Ok(existing) => {
+            if existing.node_type == NodeType::Directory {
+                return Err(FsError::IsDirectory);
+            }
+            vfs.remove(target)?;
+        }
+        Err(FsError::NotFound) => {}
+        Err(error) => return Err(error),
+    }
     vfs.create_file(target)?;
     let result = (|| -> Result<(), FsError> {
         let mut buffer = alloc::vec![0u8; COPY_CHUNK];
@@ -3354,13 +3367,15 @@ mod tests {
         EditorViewport, editor_cursor_position, editor_display_character, insert_editor_text,
         matching_lines, move_vertical, next_char_boundary, parse_grep_arguments,
         parse_ipv4_address, parse_line_selection_arguments, previous_char_boundary,
-        program_candidates, resolve_path, selected_line_range, split_partition_device_name,
+        COPY_CHUNK, copy_stream, program_candidates, resolve_path, selected_line_range,
+        split_partition_device_name,
         split_shell_words, text_counts, update_editor_viewport,
     };
     use super::{
         DEFAULT_PROGRAM_PATH, elf_entry_address, find_next, has_unquoted_operator,
         parse_pipeline_line_count, split_output_redirection, split_shell_pipeline,
     };
+    use crate::fs::{FileSystem, FsError, RamFs, Vfs};
 
     #[test]
     fn default_program_path_covers_bin_and_native_toolchain_staging() {
@@ -3592,5 +3607,41 @@ mod tests {
 
         update_editor_viewport(0, 0, 3, 5, &mut viewport);
         assert_eq!((viewport.top_line, viewport.left_column), (0, 0));
+    }
+
+    #[test]
+    fn streams_copies_across_chunks_and_replaces_existing_targets() {
+        let mut root = RamFs::new();
+        root.create_file("/source").unwrap();
+        // Larger than COPY_CHUNK so the copy loop performs several writes.
+        let content = alloc::vec![0x5Au8; COPY_CHUNK + 4097];
+        root.write("/source", 0, &content).unwrap();
+        root.create_file("/target").unwrap();
+        root.write("/target", 0, &[0xFFu8; 32]).unwrap();
+        let mut vfs = Vfs::new();
+        vfs.mount("/", root).unwrap();
+
+        copy_stream(&mut vfs, "/source", "/target").unwrap();
+
+        let metadata = vfs.metadata("/target").unwrap();
+        assert_eq!(metadata.len, content.len());
+        let mut actual = alloc::vec![0u8; metadata.len];
+        assert_eq!(vfs.read("/target", 0, &mut actual), Ok(metadata.len));
+        assert_eq!(actual, content);
+    }
+
+    #[test]
+    fn copy_stream_keeps_the_target_when_the_source_is_missing() {
+        let mut root = RamFs::new();
+        root.create_file("/target").unwrap();
+        root.write("/target", 0, b"keep me").unwrap();
+        let mut vfs = Vfs::new();
+        vfs.mount("/", root).unwrap();
+
+        assert_eq!(
+            copy_stream(&mut vfs, "/missing", "/target"),
+            Err(FsError::NotFound)
+        );
+        assert_eq!(vfs.metadata("/target").unwrap().len, 7);
     }
 }

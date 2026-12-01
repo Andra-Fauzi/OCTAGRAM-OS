@@ -11,7 +11,7 @@ banner to name the self-build stamp, which the original kernel never prints:
 
 Environment:
     SERIAL              QEMU serial log (default /tmp/serial-self-built.log)
-    OCTAGRAM_BOOT_TIMEOUT  seconds to wait for the kernel (default 1800)
+    OCTAGRAM_BOOT_TIMEOUT  seconds to wait for the kernel (default 3600)
     OCTAGRAM_EXPECT_STAMP  build stamp text to require (default rev=self-build)
 """
 
@@ -23,7 +23,7 @@ import sys
 import time
 
 SERIAL = os.environ.get("SERIAL", "/tmp/serial-self-built.log")
-BOOT_TIMEOUT = int(os.environ.get("OCTAGRAM_BOOT_TIMEOUT", "1800"))
+BOOT_TIMEOUT = int(os.environ.get("OCTAGRAM_BOOT_TIMEOUT", "3600"))
 EXPECT_STAMP = os.environ.get("OCTAGRAM_EXPECT_STAMP", "rev=self-build")
 HEARTBEAT_SECONDS = 30
 FAIL_TAIL_CHARS = 12000

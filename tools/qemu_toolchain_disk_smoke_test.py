@@ -16,8 +16,8 @@ SERIAL = os.environ.get("SERIAL", "/tmp/serial-toolchain.log")
 # rustc off the emulated SATA disk and running it is slow there, so each guest
 # command gets a generous budget; a hung guest is told apart from a slow one by
 # the heartbeat lines and the CPU snapshot printed on failure.
-BOOT_TIMEOUT = int(os.environ.get("OCTAGRAM_BOOT_TIMEOUT", "240"))
-EXEC_TIMEOUT = int(os.environ.get("OCTAGRAM_EXEC_TIMEOUT", "900"))
+BOOT_TIMEOUT = int(os.environ.get("OCTAGRAM_BOOT_TIMEOUT", "600"))
+EXEC_TIMEOUT = int(os.environ.get("OCTAGRAM_EXEC_TIMEOUT", "1800"))
 HEARTBEAT_SECONDS = 30
 FAIL_TAIL_CHARS = 12000
 

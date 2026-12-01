@@ -933,7 +933,9 @@ jobs:
       (github.event_name == 'push' ||
        (github.event_name == 'workflow_dispatch' && (inputs.rustc_mode || 'full') == 'full'))
     runs-on: ubuntu-latest
-    timeout-minutes: 240
+    # The guest paths stay in qemu-tests, but the binutils build, the userland
+    # build and the 3.5 GiB image still need headroom on a slow runner.
+    timeout-minutes: 300
     env:
       OCTAGRAM_RUST_TOOLCHAIN: nightly-2026-11-23
       IMAGE: octagram-toolchain-disk.img
@@ -1229,10 +1231,18 @@ jobs:
     needs: [disk-image]
     if: needs.disk-image.result == 'success'
     runs-on: ubuntu-latest
-    timeout-minutes: 300
+    # QEMU runs without KVM here (TCG), so the guest is slow: booting, streaming
+    # a ~140 MiB rustc off the emulated disk and compiling the kernel inside it
+    # take minutes each. The budgets below are ceilings for a hung guest, not
+    # expected durations; their worst case still fits this job timeout.
+    timeout-minutes: 350
     env:
       OCTAGRAM_RUST_TOOLCHAIN: nightly-2026-11-23
       IMAGE: octagram-toolchain-disk.img
+      OCTAGRAM_BOOT_TIMEOUT: "600"
+      OCTAGRAM_EXEC_TIMEOUT: "7200"
+      OCTAGRAM_IMAGE_TIMEOUT: "5400"
+      OCTAGRAM_COPY_TIMEOUT: "3600"
     steps:
       - name: Checkout OCTAGRAM-OS
         uses: actions/checkout@v4
@@ -1276,6 +1286,10 @@ jobs:
 
       - name: Boot disk image and execute rustc/cargo in OCTAGRAM
         shell: bash
+        env:
+          # Just the version/compile smoke test: keep the shorter budget so a
+          # wedged guest is reported instead of waiting for the self-build limit.
+          OCTAGRAM_EXEC_TIMEOUT: "1800"
         run: |
           set -Eeuo pipefail
           code="$(find /usr/share/OVMF -maxdepth 1 -type f \( -name 'OVMF_CODE_4M.fd' -o -name 'OVMF_CODE.fd' \) -print -quit)"

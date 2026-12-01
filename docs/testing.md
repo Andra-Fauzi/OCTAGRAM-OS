@@ -107,8 +107,12 @@ Debian/Ubuntu: `lld`).
   banner `OCTAGRAM-OS kernel v... rev=self-build` (stamp dari
   `.cargo/config.toml` staging) dan shell prompt. Stamp itu tidak pernah dicetak
   kernel asli, jadi lolosnya tes berarti kernel yang boot benar-benar hasil
-  kompilasi di dalam OCTAGRAM. Env: `SERIAL`, `OCTAGRAM_BOOT_TIMEOUT` (900),
+  kompilasi di dalam OCTAGRAM. Env: `SERIAL`, `OCTAGRAM_BOOT_TIMEOUT` (3600),
   `OCTAGRAM_EXPECT_STAMP` (`rev=self-build`).
+- Timeout QEMU dinaikkan karena guest berjalan di TCG: `OCTAGRAM_BOOT_TIMEOUT`
+  (600), `OCTAGRAM_EXEC_TIMEOUT` (7200 untuk self-build, 1800 untuk smoke),
+  `OCTAGRAM_IMAGE_TIMEOUT` (5400), `OCTAGRAM_COPY_TIMEOUT` (3600), fase boot
+  kedua 3600, dan job `disk-image`/`qemu-tests` 300/350 menit.
 - `tools/build_binutils_ld_octagram.sh` membangun bfd/opcodes/ld binutils 2.42
   untuk `x86_64-unknown-octagram` memakai sysroot, driver
   `user/toolchain/bin/x86_64-octagram-gcc`, dan `user/linker.ld`. Hasilnya

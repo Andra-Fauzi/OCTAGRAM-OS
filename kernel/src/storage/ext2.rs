@@ -7,6 +7,8 @@ use crate::fs::{
     encode_path_bytes, normalize_path,
 };
 
+use spin::Mutex;
+
 use super::block::{BlockDevice, BlockDeviceRef, SECTOR_SIZE};
 
 const EXT2_MAGIC: u16 = 0xEF53;
@@ -27,6 +29,10 @@ const EXT2_FT_DIR: u8 = 2;
 const EXT2_FT_SYMLINK: u8 = 7;
 const MAX_GROUPS: u32 = 65_536;
 const MAX_FILE_NAME: usize = 255;
+/// Jumlah blok metadata yang disimpan di cache blok. 256 x 4 KiB = 1 MiB.
+const BLOCK_CACHE_ENTRIES: usize = 256;
+/// Batas satu pembacaan berurutan: 32 blok x 4 KiB = 128 KiB per perintah DMA.
+const READ_RUN_BLOCKS: usize = 32;
 
 struct Superblock {
     block_size: usize,
@@ -64,6 +70,52 @@ pub struct Ext2 {
     partition_start: u64,
     partition_sectors: u64,
     superblock: Superblock,
+    cache: Mutex<BlockCache>,
+}
+
+/// Cache blok direct-mapped untuk metadata EXT2.
+///
+/// Membaca satu blok file melewati inode table, group descriptor, dan block
+/// bitmap; menelusuri blok doubly-indirect menambah dua blok lagi. Tanpa cache
+/// itu berarti sekitar enam perintah disk untuk setiap 4 KiB file, sehingga
+/// memuat executable statis besar (rustc) butuh waktu sangat lama.
+struct BlockCache {
+    block_size: usize,
+    tags: Vec<u32>,
+    data: Vec<u8>,
+}
+
+impl BlockCache {
+    fn new(block_size: usize) -> Self {
+        Self {
+            block_size,
+            tags: vec![u32::MAX; BLOCK_CACHE_ENTRIES],
+            data: vec![0; block_size * BLOCK_CACHE_ENTRIES],
+        }
+    }
+
+    fn slot(&self, block: u32) -> usize {
+        block as usize % BLOCK_CACHE_ENTRIES
+    }
+
+    fn get(&self, block: u32) -> Option<&[u8]> {
+        let slot = self.slot(block);
+        if self.tags[slot] != block {
+            return None;
+        }
+        let start = slot * self.block_size;
+        Some(&self.data[start..start + self.block_size])
+    }
+
+    fn insert(&mut self, block: u32, bytes: &[u8]) {
+        if bytes.len() != self.block_size {
+            return;
+        }
+        let slot = self.slot(block);
+        let start = slot * self.block_size;
+        self.tags[slot] = block;
+        self.data[start..start + self.block_size].copy_from_slice(bytes);
+    }
 }
 
 impl Ext2 {
@@ -402,11 +454,13 @@ impl Ext2 {
             return Err(FsError::InvalidData);
         }
 
+        let block_size = superblock.block_size;
         let filesystem = Self {
             device,
             partition_start,
             partition_sectors,
             superblock,
+            cache: Mutex::new(BlockCache::new(block_size)),
         };
         let root = filesystem.read_inode(EXT2_ROOT_INODE)?;
         if root.node_type()? != NodeType::Directory {
@@ -419,10 +473,16 @@ impl Ext2 {
         (self.superblock.block_size / SECTOR_SIZE) as u64
     }
 
-    fn read_block(&self, block: u32) -> Result<Vec<u8>, FsError> {
-        if block >= self.superblock.blocks_count {
+    /// LBA for `blocks` contiguous filesystem blocks, validated against the
+    /// filesystem and partition bounds.
+    fn block_lba(&self, block: u32, blocks: u32) -> Result<u64, FsError> {
+        let end_block = block.checked_add(blocks).ok_or(FsError::IoError)?;
+        if end_block > self.superblock.blocks_count {
             return Err(FsError::IoError);
         }
+        let sectors = (blocks as u64)
+            .checked_mul(self.sectors_per_block())
+            .ok_or(FsError::IoError)?;
         let lba = self
             .partition_start
             .checked_add(
@@ -431,9 +491,7 @@ impl Ext2 {
                     .ok_or(FsError::IoError)?,
             )
             .ok_or(FsError::IoError)?;
-        let end = lba
-            .checked_add(self.sectors_per_block())
-            .ok_or(FsError::IoError)?;
+        let end = lba.checked_add(sectors).ok_or(FsError::IoError)?;
         let partition_end = self
             .partition_start
             .checked_add(self.partition_sectors)
@@ -441,38 +499,57 @@ impl Ext2 {
         if end > partition_end {
             return Err(FsError::IoError);
         }
+        Ok(lba)
+    }
+
+    fn read_block(&self, block: u32) -> Result<Vec<u8>, FsError> {
         let mut data = vec![0; self.superblock.block_size];
-        self.device
-            .read_sectors(lba, &mut data)
-            .map_err(|_| FsError::IoError)?;
+        self.read_block_into(block, &mut data)?;
         Ok(data)
     }
 
-    fn write_block(&self, block: u32, data: &[u8]) -> Result<(), FsError> {
-        if block >= self.superblock.blocks_count || data.len() != self.superblock.block_size {
+    /// Baca satu blok, dilayani dari cache bila mungkin.
+    fn read_block_into(&self, block: u32, data: &mut [u8]) -> Result<(), FsError> {
+        if data.len() != self.superblock.block_size {
             return Err(FsError::IoError);
         }
-        let lba = self
-            .partition_start
-            .checked_add(
-                (block as u64)
-                    .checked_mul(self.sectors_per_block())
-                    .ok_or(FsError::IoError)?,
-            )
-            .ok_or(FsError::IoError)?;
-        let end = lba
-            .checked_add(self.sectors_per_block())
-            .ok_or(FsError::IoError)?;
-        let partition_end = self
-            .partition_start
-            .checked_add(self.partition_sectors)
-            .ok_or(FsError::IoError)?;
-        if end > partition_end {
-            return Err(FsError::IoError);
+        let lba = self.block_lba(block, 1)?;
+        if let Some(cached) = self.cache.lock().get(block) {
+            data.copy_from_slice(cached);
+            return Ok(());
         }
         self.device
-            .write_sectors(lba, data)
+            .read_sectors(lba, data)
+            .map_err(|_| FsError::IoError)?;
+        self.cache.lock().insert(block, data);
+        Ok(())
+    }
+
+    /// Baca beberapa blok fisik yang berurutan dengan satu perintah disk.
+    ///
+    /// Sengaja melewati cache: data file dibaca sekali dan hanya akan
+    /// mengusir metadata yang justru ingin dipertahankan di cache.
+    fn read_block_run(&self, block: u32, data: &mut [u8]) -> Result<(), FsError> {
+        let block_size = self.superblock.block_size;
+        if data.is_empty() || !data.len().is_multiple_of(block_size) {
+            return Err(FsError::IoError);
+        }
+        let lba = self.block_lba(block, (data.len() / block_size) as u32)?;
+        self.device
+            .read_sectors(lba, data)
             .map_err(|_| FsError::IoError)
+    }
+
+    fn write_block(&self, block: u32, data: &[u8]) -> Result<(), FsError> {
+        if data.len() != self.superblock.block_size {
+            return Err(FsError::IoError);
+        }
+        let lba = self.block_lba(block, 1)?;
+        self.device
+            .write_sectors(lba, data)
+            .map_err(|_| FsError::IoError)?;
+        self.cache.lock().insert(block, data);
+        Ok(())
     }
 
     fn group_descriptor(&self, group: u32) -> Result<Vec<u8>, FsError> {
@@ -487,57 +564,51 @@ impl Ext2 {
         Ok(data[offset..offset + EXT2_GROUP_DESC_SIZE].to_vec())
     }
 
+    /// Perbarui satu field group descriptor pada GDT primer.
+    ///
+    /// Salinan sparse tidak ikut ditulis: membaca descriptor selalu lewat GDT
+    /// primer, dan menulis delapan salinan untuk setiap blok yang dialokasikan
+    /// membuat penulisan file di guest berjalan jauh lebih lambat.
     fn update_group_descriptor(
         &self,
         group: u32,
         offset: usize,
         value: u16,
     ) -> Result<(), FsError> {
-        let byte_offset = group as usize * EXT2_GROUP_DESC_SIZE;
-        let descriptor_block_index = (byte_offset / self.superblock.block_size) as u32;
-        let offset_in_block = byte_offset % self.superblock.block_size + offset;
-        for backup_group in 0..self.superblock.groups_count {
-            if !self.has_backup_superblock(backup_group) {
-                continue;
-            }
-            let group_start =
-                self.superblock.first_data_block + backup_group * self.superblock.blocks_per_group;
-            let block_number = group_start + 1 + descriptor_block_index;
-            let mut data = self.read_block(block_number)?;
-            data[offset_in_block..offset_in_block + 2].copy_from_slice(&value.to_le_bytes());
-            self.write_block(block_number, &data)?;
-        }
-        Ok(())
+        let byte_offset = group as usize * EXT2_GROUP_DESC_SIZE + offset;
+        let block_number = self
+            .superblock
+            .group_desc_block
+            .checked_add((byte_offset / self.superblock.block_size) as u32)
+            .ok_or(FsError::InvalidData)?;
+        let offset_in_block = byte_offset % self.superblock.block_size;
+        let mut data = self.read_block(block_number)?;
+        data[offset_in_block..offset_in_block + 2].copy_from_slice(&value.to_le_bytes());
+        self.write_block(block_number, &data)
     }
 
+    /// Perbarui satu counter di superblock primer.
+    ///
+    /// Seperti ext2 di Linux, hanya superblock primer yang di-update saat
+    /// runtime; salinan sparse diperbarui oleh `e2fsck -b` bila diperlukan.
+    /// Menyalin setiap perubahan ke semua backup berarti belasan penulisan
+    /// tambahan per blok yang dialokasikan. Counter nol pada backup (seperti
+    /// yang ditinggalkan mke2fs) tidak lagi dapat memicu underflow karena tidak
+    /// pernah dibaca.
     fn update_superblock_counter(&self, offset: usize, delta: i64) -> Result<(), FsError> {
         let offset_in_block =
             (EXT2_SUPERBLOCK_OFFSET % self.superblock.block_size as u64) as usize + offset;
-        for backup_group in 0..self.superblock.groups_count {
-            if !self.has_backup_superblock(backup_group) {
-                continue;
-            }
-            let block_number =
-                self.superblock.first_data_block + backup_group * self.superblock.blocks_per_group;
-            let mut data = self.read_block(block_number)?;
-            let old = read_u32(&data, offset_in_block)?;
-            // e2fsprogs leaves the backup superblock counters zeroed because
-            // only the primary superblock is authoritative. A zeroed mirror
-            // carries no usable count, so leave it alone instead of failing
-            // the whole write with an underflow.
-            if old == 0 {
-                continue;
-            }
-            let updated = if delta < 0 {
-                old.checked_sub(delta.unsigned_abs() as u32)
-            } else {
-                old.checked_add(delta as u32)
-            }
-            .ok_or(FsError::InvalidData)?;
-            data[offset_in_block..offset_in_block + 4].copy_from_slice(&updated.to_le_bytes());
-            self.write_block(block_number, &data)?;
+        let block_number = self.superblock.first_data_block;
+        let mut data = self.read_block(block_number)?;
+        let old = read_u32(&data, offset_in_block)?;
+        let updated = if delta < 0 {
+            old.checked_sub(delta.unsigned_abs() as u32)
+        } else {
+            old.checked_add(delta as u32)
         }
-        Ok(())
+        .ok_or(FsError::InvalidData)?;
+        data[offset_in_block..offset_in_block + 4].copy_from_slice(&updated.to_le_bytes());
+        self.write_block(block_number, &data)
     }
 
     fn has_backup_superblock(&self, group: u32) -> bool {
@@ -924,6 +995,29 @@ impl Ext2 {
         Ok(())
     }
 
+    /// Berapa blok logis berurutan yang juga berurutan secara fisik, mulai
+    /// dari `first_block`. Mulai dari 1 supaya blok pertama selalu ikut.
+    fn contiguous_block_run(
+        &self,
+        inode: &Inode,
+        logical_block: usize,
+        first_block: u32,
+        max_blocks: usize,
+    ) -> Result<usize, FsError> {
+        let mut run = 1;
+        while run < max_blocks {
+            let expected = match first_block.checked_add(run as u32) {
+                Some(block) => block,
+                None => break,
+            };
+            match self.block_at(inode, logical_block + run)? {
+                Some(block) if block == expected => run += 1,
+                _ => break,
+            }
+        }
+        Ok(run)
+    }
+
     fn read_file_range(
         &self,
         inode: &Inode,
@@ -935,22 +1029,42 @@ impl Ext2 {
         if offset >= size || buffer.is_empty() {
             return Ok(0);
         }
+        let block_size = self.superblock.block_size;
         let count = buffer.len().min(size - offset);
+        // Buffer bersama untuk satu run blok, supaya satu pembacaan 128 KiB
+        // hanya menjadi satu perintah disk, bukan 32 perintah 4 KiB.
+        let mut scratch: Vec<u8> = Vec::new();
         let mut copied = 0;
         while copied < count {
             let position = offset.checked_add(copied).ok_or(FsError::InvalidData)?;
-            let logical_block = position / self.superblock.block_size;
-            let block_offset = position % self.superblock.block_size;
-            let copy_length = (self.superblock.block_size - block_offset).min(count - copied);
+            let logical_block = position / block_size;
+            let block_offset = position % block_size;
             match self.block_at(inode, logical_block)? {
-                Some(block) => {
-                    let data = self.read_block(block)?;
-                    buffer[copied..copied + copy_length]
-                        .copy_from_slice(&data[block_offset..block_offset + copy_length]);
+                Some(first_block) => {
+                    let wanted = ((count - copied) + block_offset)
+                        .div_ceil(block_size)
+                        .min(READ_RUN_BLOCKS);
+                    let run =
+                        self.contiguous_block_run(inode, logical_block, first_block, wanted)?;
+                    let bytes = run * block_size;
+                    scratch.resize(bytes, 0);
+                    if run == 1 {
+                        self.read_block_into(first_block, &mut scratch[..bytes])?;
+                    } else {
+                        self.read_block_run(first_block, &mut scratch[..bytes])?;
+                    }
+                    let available = bytes - block_offset;
+                    let take = available.min(count - copied);
+                    buffer[copied..copied + take]
+                        .copy_from_slice(&scratch[block_offset..block_offset + take]);
+                    copied += take;
                 }
-                None => buffer[copied..copied + copy_length].fill(0),
+                None => {
+                    let take = (block_size - block_offset).min(count - copied);
+                    buffer[copied..copied + take].fill(0);
+                    copied += take;
+                }
             }
-            copied += copy_length;
         }
         Ok(copied)
     }
@@ -1539,7 +1653,9 @@ impl FileSystem for Ext2 {
             NodeType::Symlink => EXT2_FT_SYMLINK,
             NodeType::Directory => return Err(FsError::Unsupported),
         };
-        if let Err(error) = self.insert_directory_entry(parent_number, &name, inode_number, file_type) {
+        if let Err(error) =
+            self.insert_directory_entry(parent_number, &name, inode_number, file_type)
+        {
             inode.set_links(old_links);
             inode.set_modified_time(current_timestamp().unwrap_or(0))?;
             self.write_inode(inode_number, &inode)?;
@@ -1637,7 +1753,8 @@ impl FileSystem for Ext2 {
         inode.set_modified_time(current_timestamp().unwrap_or(0))?;
         inode.set_size(target_bytes.len() as u64, self.superblock.feature_ro_compat)?;
         let result = if target_bytes.len() <= 60 {
-            inode.bytes[EXT2_INODE_POINTERS_OFFSET..EXT2_INODE_POINTERS_OFFSET + target_bytes.len()]
+            inode.bytes
+                [EXT2_INODE_POINTERS_OFFSET..EXT2_INODE_POINTERS_OFFSET + target_bytes.len()]
                 .copy_from_slice(&target_bytes);
             self.write_inode(inode_number, &inode)
         } else {
@@ -2409,10 +2526,11 @@ fn is_power_of(mut number: u32, base: u32) -> bool {
 mod tests {
     use alloc::sync::Arc;
     use alloc::vec;
+    use core::sync::atomic::{AtomicUsize, Ordering};
     use spin::Mutex;
 
     use super::{EXT2_FT_REG_FILE, EXT2_MAGIC, Ext2};
-    use crate::fs::{decode_path_bytes, encode_path_bytes, FileSystem, FsError, NodeType};
+    use crate::fs::{FileSystem, FsError, NodeType, decode_path_bytes, encode_path_bytes};
     use crate::storage::block::{BlockDevice, SECTOR_SIZE};
 
     struct MemoryDisk {
@@ -2478,27 +2596,38 @@ mod tests {
         let encoded_name = encode_path_bytes(raw_name).unwrap();
         let path = alloc::format!("/{encoded_name}");
         filesystem.create_file(&path).unwrap();
-        assert_eq!(filesystem.metadata(&path).unwrap().node_type, NodeType::File);
-        assert!(filesystem
-            .read_dir("/")
-            .unwrap()
-            .iter()
-            .any(|entry| entry.name == encoded_name));
+        assert_eq!(
+            filesystem.metadata(&path).unwrap().node_type,
+            NodeType::File
+        );
+        assert!(
+            filesystem
+                .read_dir("/")
+                .unwrap()
+                .iter()
+                .any(|entry| entry.name == encoded_name)
+        );
 
         let raw_target = b"/tmp/target-\xfe";
         let encoded_target = encode_path_bytes(raw_target).unwrap();
         let link_name = encode_path_bytes(b"/raw-byte-link").unwrap();
-        filesystem.create_symlink(&encoded_target, &link_name).unwrap();
+        filesystem
+            .create_symlink(&encoded_target, &link_name)
+            .unwrap();
         let stored_target = filesystem.read_link(&link_name).unwrap();
         assert_eq!(decode_path_bytes(&stored_target).unwrap(), raw_target);
 
         let disk_bytes = disk.bytes.lock();
         assert!(
-            disk_bytes.windows(raw_name.len()).any(|window| window == raw_name),
+            disk_bytes
+                .windows(raw_name.len())
+                .any(|window| window == raw_name),
             "raw EXT2 filename bytes were not written to the directory block"
         );
         assert!(
-            disk_bytes.windows(raw_target.len()).any(|window| window == raw_target),
+            disk_bytes
+                .windows(raw_target.len())
+                .any(|window| window == raw_target),
             "raw EXT2 symlink target bytes were not written to the inode"
         );
         drop(disk_bytes);
@@ -2506,11 +2635,13 @@ mod tests {
 
         let remounted = Ext2::mount(disk).unwrap();
         assert_eq!(remounted.metadata(&path).unwrap().node_type, NodeType::File);
-        assert!(remounted
-            .read_dir("/")
-            .unwrap()
-            .iter()
-            .any(|entry| entry.name == encoded_name));
+        assert!(
+            remounted
+                .read_dir("/")
+                .unwrap()
+                .iter()
+                .any(|entry| entry.name == encoded_name)
+        );
         assert_eq!(
             decode_path_bytes(&remounted.read_link(&link_name).unwrap()).unwrap(),
             raw_target
@@ -2536,6 +2667,137 @@ mod tests {
         let mut read_back = [0u8; 5];
         assert_eq!(filesystem.read("/probe.txt", 0, &mut read_back), Ok(5));
         assert_eq!(&read_back, b"hello");
+    }
+
+    /// Bungkus disk uji sambil menghitung perintah baca yang benar-benar
+    /// sampai ke perangkat.
+    struct CountingDisk {
+        inner: Arc<MemoryDisk>,
+        read_calls: AtomicUsize,
+        read_sectors: AtomicUsize,
+    }
+
+    impl CountingDisk {
+        fn new(inner: Arc<MemoryDisk>) -> Self {
+            Self {
+                inner,
+                read_calls: AtomicUsize::new(0),
+                read_sectors: AtomicUsize::new(0),
+            }
+        }
+
+        fn reset(&self) {
+            self.read_calls.store(0, Ordering::SeqCst);
+            self.read_sectors.store(0, Ordering::SeqCst);
+        }
+    }
+
+    impl BlockDevice for CountingDisk {
+        fn name(&self) -> &str {
+            self.inner.name()
+        }
+
+        fn sector_count(&self) -> u64 {
+            self.inner.sector_count()
+        }
+
+        fn read_sectors(
+            &self,
+            lba: u64,
+            buffer: &mut [u8],
+        ) -> Result<(), super::super::block::BlockError> {
+            self.read_calls.fetch_add(1, Ordering::SeqCst);
+            self.read_sectors
+                .fetch_add(buffer.len() / SECTOR_SIZE, Ordering::SeqCst);
+            self.inner.read_sectors(lba, buffer)
+        }
+
+        fn write_sectors(
+            &self,
+            lba: u64,
+            buffer: &[u8],
+        ) -> Result<(), super::super::block::BlockError> {
+            self.inner.write_sectors(lba, buffer)
+        }
+    }
+
+    #[test]
+    fn reads_a_large_file_with_far_fewer_device_commands_than_blocks() {
+        // Empat blok data 4 KiB dulu berarti sekitar enam perintah disk per
+        // blok (inode, group descriptor, bitmap, blok indirect). Untuk rustc
+        // ~140 MiB itu menjadi ratusan ribu perintah dan memakan menit; cache
+        // metadata plus pembacaan run berurutan harus menurunkannya drastis.
+        let disk = Arc::new(MemoryDisk {
+            bytes: Mutex::new(vec![0; 8 * 1024 * 1024]),
+        });
+        Ext2::format(disk.as_ref()).expect("format");
+        let counting = Arc::new(CountingDisk::new(disk));
+        let mut filesystem = Ext2::mount(counting.clone()).expect("mount");
+
+        let payload = vec![0x5A; 256 * 1024];
+        filesystem.create_file("/big.bin").expect("create");
+        filesystem.write("/big.bin", 0, &payload).expect("write");
+
+        counting.reset();
+        let mut read_back = vec![0u8; payload.len()];
+        filesystem
+            .read("/big.bin", 0, &mut read_back)
+            .expect("read");
+        assert_eq!(read_back, payload);
+        let aligned_calls = counting.read_calls.load(Ordering::SeqCst);
+        let aligned_sectors = counting.read_sectors.load(Ordering::SeqCst);
+        let data_sectors = payload.len() / SECTOR_SIZE;
+        assert!(aligned_sectors >= data_sectors);
+        assert!(
+            aligned_sectors <= data_sectors + 64,
+            "pembacaan metadata menambah {} sektor",
+            aligned_sectors - data_sectors
+        );
+        assert!(
+            aligned_calls <= 12,
+            "64 blok 256 KiB butuh {aligned_calls} perintah disk"
+        );
+
+        // Pembacaan tidak sejajar blok tetap harus mengembalikan byte yang benar.
+        counting.reset();
+        let mut slice = [0u8; 1000];
+        filesystem
+            .read("/big.bin", 123, &mut slice)
+            .expect("read slice");
+        assert!(slice.iter().all(|byte| *byte == 0x5A));
+        assert!(counting.read_calls.load(Ordering::SeqCst) <= 4);
+    }
+
+    #[test]
+    fn runtime_metadata_updates_touch_only_the_primary_copies() {
+        // Alokasi blok tidak boleh menyalin counter ke setiap superblock/GDT
+        // sparse. Dengan 2 grup (160 MiB) grup 1 punya salinan backup, dan
+        // menulis file tidak boleh menyentuhnya sama sekali.
+        let disk = Arc::new(MemoryDisk {
+            bytes: Mutex::new(vec![0; 160 * 1024 * 1024]),
+        });
+        Ext2::format(disk.as_ref()).expect("format");
+        let primary_before = disk.bytes.lock()[1024..2048].to_vec();
+        let backup_offset = 32_768 * 4096;
+        let backup_before = disk.bytes.lock()[backup_offset..backup_offset + 2048].to_vec();
+
+        let mut filesystem = Ext2::mount(disk.clone()).expect("mount");
+        filesystem.create_file("/probe.txt").expect("create file");
+        filesystem
+            .write("/probe.txt", 0, &vec![0x11; 64 * 1024])
+            .expect("write");
+
+        let bytes = disk.bytes.lock();
+        assert_eq!(
+            &bytes[backup_offset..backup_offset + 2048],
+            &backup_before[..],
+            "salinan superblock sparse tidak boleh ditulis saat runtime"
+        );
+        assert_ne!(
+            &bytes[1024..2048],
+            &primary_before[..],
+            "superblock primer harus mencatat alokasi blok dan inode"
+        );
     }
 
     fn test_disk() -> Arc<MemoryDisk> {
@@ -2729,14 +2991,18 @@ mod tests {
         assert_eq!(filesystem.metadata("/build/program.c").unwrap().len, 26);
 
         filesystem.create_file("/build/other.c").unwrap();
-        filesystem.write("/build/other.c", 0, b"old artifact").unwrap();
+        filesystem
+            .write("/build/other.c", 0, b"old artifact")
+            .unwrap();
         filesystem
             .rename("/build/program.c", "/build/other.c")
             .expect("replace existing build artifact");
         assert!(filesystem.metadata("/build/program.c").is_err());
         let mut replaced_data = [0u8; 26];
         assert_eq!(
-            filesystem.read("/build/other.c", 0, &mut replaced_data).unwrap(),
+            filesystem
+                .read("/build/other.c", 0, &mut replaced_data)
+                .unwrap(),
             26
         );
         assert_eq!(&replaced_data, source);
@@ -2753,10 +3019,7 @@ mod tests {
             NodeType::Directory
         );
         let mut data = [0u8; 26];
-        assert_eq!(
-            remounted.read("/build/other.c", 0, &mut data).unwrap(),
-            26
-        );
+        assert_eq!(remounted.read("/build/other.c", 0, &mut data).unwrap(), 26);
         assert_eq!(&data, source);
     }
 
@@ -2806,7 +3069,9 @@ mod tests {
         let disk = test_disk();
         let mut filesystem = Ext2::mount(disk.clone()).unwrap();
         filesystem.create_file("/original").unwrap();
-        filesystem.write("/original", 0, b"shared artifact").unwrap();
+        filesystem
+            .write("/original", 0, b"shared artifact")
+            .unwrap();
         filesystem.hard_link("/original", "/alias").unwrap();
 
         let original_inode = filesystem.lookup_inode("/original").unwrap().0;
@@ -2845,7 +3110,10 @@ mod tests {
         remounted.create_symlink("/alias", "/symbolic").unwrap();
         remounted.hard_link("/symbolic", "/symbolic-alias").unwrap();
         let symbolic_inode = remounted.lookup_inode("/symbolic").unwrap().0;
-        assert_eq!(remounted.lookup_inode("/symbolic-alias").unwrap().0, symbolic_inode);
+        assert_eq!(
+            remounted.lookup_inode("/symbolic-alias").unwrap().0,
+            symbolic_inode
+        );
         assert_eq!(remounted.read_link("/symbolic-alias").unwrap(), "/alias");
         assert_eq!(remounted.read_inode(symbolic_inode).unwrap().links(), 2);
     }

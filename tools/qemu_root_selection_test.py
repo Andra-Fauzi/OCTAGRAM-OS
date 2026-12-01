@@ -26,7 +26,7 @@ import time
 
 SERIAL = os.environ.get("SERIAL", "/tmp/serial-root-selection.log")
 EXPECT_ROOT = os.environ.get("EXPECT_ROOT", "usb0p2")
-BOOT_TIMEOUT = int(os.environ.get("OCTAGRAM_BOOT_TIMEOUT", "300"))
+BOOT_TIMEOUT = int(os.environ.get("OCTAGRAM_BOOT_TIMEOUT", "600"))
 HEARTBEAT_SECONDS = 30
 FAIL_TAIL_CHARS = 12000
 

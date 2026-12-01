@@ -18,13 +18,13 @@ test, so the harness prints the last serial output and the exact command.
 Environment:
     MON                 QEMU monitor socket (default /tmp/mon-self-build.sock)
     SERIAL              QEMU serial log (default /tmp/serial-self-build.log)
-    OCTAGRAM_BOOT_TIMEOUT   seconds to wait for the shell prompt (default 300)
-    OCTAGRAM_EXEC_TIMEOUT   seconds to wait for cargo (default 3600)
+    OCTAGRAM_BOOT_TIMEOUT   seconds to wait for the shell prompt (default 600)
+    OCTAGRAM_EXEC_TIMEOUT   seconds to wait for cargo (default 7200)
     OCTAGRAM_SELF_BUILD_IMAGE_DEVICE
                             also write the built kernel into a bootable image
                             on this disk (e.g. sata1) for the second phase
-    OCTAGRAM_IMAGE_TIMEOUT  seconds to wait for mkimage (default 3600)
-    OCTAGRAM_COPY_TIMEOUT   seconds to wait for the kernel copy (default 1800)
+    OCTAGRAM_IMAGE_TIMEOUT  seconds to wait for mkimage (default 5400)
+    OCTAGRAM_COPY_TIMEOUT   seconds to wait for the kernel copy (default 3600)
     OCTAGRAM_SELF_BUILD_KERNEL_MAX_MIB
                             largest kernel the 80 MiB image ESP accepts
                             (default 76)
@@ -41,8 +41,8 @@ import time
 MONITOR = os.environ.get("MON", "/tmp/mon-self-build.sock")
 SERIAL = os.environ.get("SERIAL", "/tmp/serial-self-build.log")
 
-BOOT_TIMEOUT = int(os.environ.get("OCTAGRAM_BOOT_TIMEOUT", "300"))
-EXEC_TIMEOUT = int(os.environ.get("OCTAGRAM_EXEC_TIMEOUT", "3600"))
+BOOT_TIMEOUT = int(os.environ.get("OCTAGRAM_BOOT_TIMEOUT", "600"))
+EXEC_TIMEOUT = int(os.environ.get("OCTAGRAM_EXEC_TIMEOUT", "7200"))
 HEARTBEAT_SECONDS = 30
 FAIL_TAIL_CHARS = 16000
 
@@ -54,8 +54,8 @@ KERNEL_ELF = KERNEL_DIR + "/target/x86_64-unknown-none/debug/octagram-kernel"
 # When set, the harness also builds a bootable image on this disk and replaces
 # its ESP kernel with the one the guest just built.
 IMAGE_DEVICE = os.environ.get("OCTAGRAM_SELF_BUILD_IMAGE_DEVICE", "")
-IMAGE_TIMEOUT = int(os.environ.get("OCTAGRAM_IMAGE_TIMEOUT", "3600"))
-COPY_TIMEOUT = int(os.environ.get("OCTAGRAM_COPY_TIMEOUT", "1800"))
+IMAGE_TIMEOUT = int(os.environ.get("OCTAGRAM_IMAGE_TIMEOUT", "5400"))
+COPY_TIMEOUT = int(os.environ.get("OCTAGRAM_COPY_TIMEOUT", "3600"))
 # mkimage's ESP is 80 MiB; leave room for the loader, config and manifest.
 KERNEL_MAX_MIB = int(os.environ.get("OCTAGRAM_SELF_BUILD_KERNEL_MAX_MIB", "76"))
 

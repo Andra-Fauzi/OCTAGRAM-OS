@@ -943,6 +943,24 @@ jobs:
         with:
           submodules: recursive
 
+      - name: Free disk space
+        # The native toolchain artifact, the userland build, the binutils ld
+        # build and the 3.5 GiB disk image together do not fit the default
+        # ~14 GiB runner disk alongside the preinstalled toolchains.
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc \
+            /opt/hostedtoolcache/CodeQL /usr/local/share/boost
+          sudo apt-get clean
+          df -h /
+
+      - name: Download the OCTAGRAM sysroot
+        # Preflight already builds and verifies this sysroot; reusing it keeps
+        # the native ld build independent of rebuilding TinyCC/libc++ here.
+        uses: actions/download-artifact@v4
+        with:
+          name: octagram-sysroot
+          path: user/build/sysroot-octagram
+
       - name: Download and extract the native rustc + cargo artifact
         uses: actions/download-artifact@v4
         with:
@@ -1037,18 +1055,39 @@ jobs:
       - name: Build OCTAGRAM kernel
         run: make -C kernel KARCH=x86_64
 
+      - name: Restore the native OCTAGRAM ld
+        id: octagram-ld-cache
+        uses: actions/cache/restore@v4
+        with:
+          path: build/toolchain/binutils-octagram
+          key: octagram-ld-${{ hashFiles('tools/build_binutils_ld_octagram.sh') }}
+
       - name: Build the native OCTAGRAM ld
         shell: bash
         run: |
           set -Eeuo pipefail
           # The guest toolchain compiles Rust but has no linker for
           # x86_64-unknown-none, so the in-guest kernel build needs one.
-          make -C user sysroot
-          tools/build_binutils_ld_octagram.sh --jobs "$(nproc)"
+          if [ -x build/toolchain/binutils-octagram/bin/ld ]; then
+            echo "Reusing the cached OCTAGRAM ld"
+          else
+            if [ ! -f user/build/sysroot-octagram/usr/lib/octagram.ld ]; then
+              make -C user sysroot
+            fi
+            tools/build_binutils_ld_octagram.sh --jobs "$(nproc)"
+          fi
+          df -h /
           test -x build/toolchain/octagram-toolchain/bin/rustc
           install -m 0755 build/toolchain/binutils-octagram/bin/ld \
             build/toolchain/octagram-toolchain/bin/ld
           file build/toolchain/octagram-toolchain/bin/ld
+
+      - name: Save the native OCTAGRAM ld
+        if: steps.octagram-ld-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: build/toolchain/binutils-octagram
+          key: octagram-ld-${{ hashFiles('tools/build_binutils_ld_octagram.sh') }}
 
       - name: Build Limine bootloader
         run: make limine/limine
@@ -1083,7 +1122,9 @@ jobs:
             -cf - kernel user firmware limine.conf | tar -C "$self_build" -xf -
           cargo vendor --locked --manifest-path kernel/Cargo.toml \
             "$self_build/vendor" > "$RUNNER_TEMP/octagram-self-build-vendor.toml"
-          test -d "$self_build/vendor/seq-macro"
+          # seq-macro was removed from the kernel; spin is a real dependency,
+          # so this still proves cargo vendor produced a usable tree.
+          test -s "$self_build/vendor/spin/Cargo.toml"
           # build.rs would have to be compiled and linked for the host target.
           # The guest build needs no host artifacts at all: the link argument
           # and the build stamp move into this configuration instead.
@@ -1137,6 +1178,101 @@ jobs:
           test -s "$mount_dir/boot/kernel"
           sudo umount "$mount_dir"
           echo "DISK-IMAGE-VERIFY-PASS"
+
+
+      - name: Build the Live ISO for the guest tests
+        # The QEMU job boots artifacts only, so the ISO used by the USB
+        # root-selection scenario is built here where the kernel and
+        # bootloader outputs already exist.
+        run: make KARCH=x86_64 OCTAGRAM-x86_64.iso
+
+      - name: Upload the Live ISO
+        uses: actions/upload-artifact@v4
+        with:
+          name: octagram-live-iso
+          path: OCTAGRAM-x86_64.iso
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 7
+
+      - name: Upload kernel and bootloader for the USB root test
+        # install-disk.sh installs kernel/kernel plus limine/BOOTX64.EFI, so
+        # the QEMU job needs those build outputs without rebuilding them.
+        uses: actions/upload-artifact@v4
+        with:
+          name: octagram-boot-assets
+          path: |
+            kernel/kernel
+            limine/BOOTX64.EFI
+            limine/BOOTIA32.EFI
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 7
+      - name: Compress the disk image
+        run: zstd -T0 -3 -f "$IMAGE" -o octagram-toolchain-disk.img.zst
+
+      - name: Upload bootable disk image
+        uses: actions/upload-artifact@v4
+        with:
+          name: octagram-toolchain-disk
+          path: octagram-toolchain-disk.img.zst
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 7
+
+
+  qemu-tests:
+    name: Boot the built image (rustc/cargo, guest self-build, root selection)
+    # Split from the build job on purpose: re-running a failed boot test
+    # downloads the finished artifacts instead of rebuilding userland, the
+    # kernel, the native linker and the installed disk image from scratch.
+    needs: [disk-image]
+    if: needs.disk-image.result == 'success'
+    runs-on: ubuntu-latest
+    timeout-minutes: 300
+    env:
+      OCTAGRAM_RUST_TOOLCHAIN: nightly-2026-11-23
+      IMAGE: octagram-toolchain-disk.img
+    steps:
+      - name: Checkout OCTAGRAM-OS
+        uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - name: Free disk space
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc \
+            /opt/hostedtoolcache/CodeQL /usr/local/share/boost
+
+      - name: Install QEMU, OVMF and image tools
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            qemu-system-x86 ovmf zstd util-linux gdisk dosfstools e2fsprogs \
+            mtools xorriso parted python3
+
+      - name: Download the bootable disk image
+        uses: actions/download-artifact@v4
+        with:
+          name: octagram-toolchain-disk
+
+      - name: Decompress the bootable disk image
+        run: |
+          set -euo pipefail
+          zstd -d -f octagram-toolchain-disk.img.zst -o "$IMAGE"
+          rm -f octagram-toolchain-disk.img.zst
+          test -s "$IMAGE"
+
+      - name: Download the Live ISO
+        uses: actions/download-artifact@v4
+        with:
+          name: octagram-live-iso
+
+      - name: Download kernel and bootloader for the USB root test
+        uses: actions/download-artifact@v4
+        with:
+          name: octagram-boot-assets
 
       - name: Boot disk image and execute rustc/cargo in OCTAGRAM
         shell: bash
@@ -1240,6 +1376,8 @@ jobs:
           test -s "$self_built_image" || { echo "guest-built image missing"; exit 1; }
           code="$(find /usr/share/OVMF -maxdepth 1 -type f \( -name 'OVMF_CODE_4M.fd' -o -name 'OVMF_CODE.fd' \) -print -quit)"
           vars_template="$(find /usr/share/OVMF -maxdepth 1 -type f \( -name 'OVMF_VARS_4M.fd' -o -name 'OVMF_VARS.fd' \) -print -quit)"
+          test -s "$code" || { echo "OVMF code firmware not found"; exit 1; }
+          test -s "$vars_template" || { echo "OVMF vars template not found"; exit 1; }
           cp "$vars_template" "$RUNNER_TEMP/OVMF_VARS-self-boot.fd"
           serial_log="$RUNNER_TEMP/octagram-self-built-boot-serial.log"
           qemu-system-x86_64 \
@@ -1273,7 +1411,6 @@ jobs:
           # /etc/octagram-root, so the installed image is attached as a USB
           # mass-storage device and must become usb0p2 on its own. Building an
           # ISO keeps the boot medium separate from the claimed root.
-          make KARCH=x86_64 OCTAGRAM-x86_64.iso
           iso="OCTAGRAM-x86_64.iso"
           test -s "$iso"
 
@@ -1345,22 +1482,10 @@ jobs:
 
           echo "QEMU-USB-ROOT-AND-SATA-FIRST-PASS"
 
-      - name: Compress the disk image
-        run: zstd -T0 -3 -f "$IMAGE" -o octagram-toolchain-disk.img.zst
-
-      - name: Upload bootable disk image
-        uses: actions/upload-artifact@v4
-        with:
-          name: octagram-toolchain-disk
-          path: octagram-toolchain-disk.img.zst
-          if-no-files-found: error
-          compression-level: 0
-          retention-days: 7
-
   status-summary:
     name: Toolchain status summary
     runs-on: ubuntu-latest
-    needs: [preflight, llvm, rustc-cargo, disk-image]
+    needs: [preflight, llvm, rustc-cargo, disk-image, qemu-tests]
     if: always()
     steps:
       - name: Report job results
@@ -1371,6 +1496,7 @@ jobs:
           RUSTC_RESULT: ${{ needs.rustc-cargo.result }}
           RUSTC_INCOMPLETE: ${{ needs.rustc-cargo.outputs.incomplete }}
           DISK_IMAGE_RESULT: ${{ needs.disk-image.result }}
+          QEMU_TESTS_RESULT: ${{ needs.qemu-tests.result }}
           EVENT: ${{ github.event_name }}
         run: |
           echo "STATUS event=${EVENT}"
@@ -1390,12 +1516,13 @@ jobs:
             echo "STATUS rustc-cargo=${RUSTC_RESULT}"
           fi
           echo "STATUS disk-image=${DISK_IMAGE_RESULT}"
-          echo "STATUS guest-runtime=QEMU boot + rustc/cargo versions + x86_64-unknown-none core compile"
+          echo "STATUS qemu-tests=${QEMU_TESTS_RESULT}"
+          echo "STATUS guest-runtime=QEMU boot + rustc/cargo versions + guest kernel self-build boot"
           if [ "${PREFLIGHT_RESULT}" != "success" ]; then
             echo "STATUS overall=failed"
             exit 1
           fi
-          for result in "${LLVM_RESULT}" "${RUSTC_RESULT}" "${DISK_IMAGE_RESULT}"; do
+          for result in "${LLVM_RESULT}" "${RUSTC_RESULT}" "${DISK_IMAGE_RESULT}" "${QEMU_TESTS_RESULT}"; do
             case "$result" in
               success|skipped) ;;
               *) echo "STATUS overall=failed"; exit 1 ;;

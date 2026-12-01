@@ -3303,6 +3303,32 @@ ronde ini. Probe guest tetap belum dijalankan di QEMU.
 C++ tetap tidak didukung; dan hambatan terbesarnya bukan libc melainkan memori
 (heap kernel statis 32 MiB di `kernel/src/memory/heap.rs`).
 
+## 112. CI yang bisa dilanjutkan dan tahan kegagalan (1 Desember 2026)
+
+Job `disk-image` dulu menjalankan build host *dan* semua tes QEMU, jadi satu
+kegagalan boot memaksa mengulang build userland, kernel, `ld` native, dan image
+3,5 GiB dari nol. Sekarang:
+
+- Job `disk-image` berhenti setelah image terverifikasi, lalu mengunggah
+  `octagram-toolchain-disk` (image `.zst`), `octagram-live-iso`, dan
+  `octagram-boot-assets` (`kernel/kernel` + `limine/BOOTX64.EFI`).
+- Job baru `qemu-tests` mengunduh artifact itu dan menjalankan empat tes boot
+  (rustc/cargo, M5 self-build, boot kernel hasil guest, root USB/SATA).
+  `Re-run failed jobs` hanya mengulang job ini; artifact tetap tersedia 7 hari.
+- `ld` native di-cache dengan key hash `tools/build_binutils_ld_octagram.sh` dan
+  dilewati bila `bin/ld` sudah ada, sysroot diambil dari artifact
+  `octagram-sysroot` milik preflight (bukan membangun TinyCC/libc++ lagi di job
+  image), dan job mendapat step `Free disk space` sebelum build 3,5 GiB.
+- Unduhan binutils mencoba `ftpmirror.gnu.org`, `ftp.gnu.org`, lalu
+  `mirrors.kernel.org` sebelum gagal, dan QEMU dimatikan lewat monitor `quit`
+  setelah kernel hasil guest ditulis supaya cache disk ter-flush sebelum image
+  yang sama di-boot di QEMU berikutnya.
+
+Dua bug yang ditemukan saat audit ini ikut diperbaiki: step staging masih
+menuntut `vendor/seq-macro` padahal dependency itu sudah dihapus (sekarang
+memeriksa `vendor/spin`), dan kegagalan `libiberty` karena `mktemp()` tidak ada
+di libc OCTAGRAM ditutup dengan mengalihkan `choose-temp.c` ke `mkstemp()`.
+
 ## 111. Boot kernel hasil build guest: OS di dalam OS (30 November 2026)
 
 Gate M5 hanya membuktikan `cargo build` di guest selesai; ia belum membuktikan

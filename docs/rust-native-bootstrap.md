@@ -29,7 +29,8 @@ program OCTAGRAM. Host triple dan target triple adalah dua konsep berbeda.
 - `kernel/rust-toolchain.toml` juga memakai nightly dengan
   `x86_64-unknown-none`.
 - `kernel/Cargo.toml` memiliki dependency eksternal `limine`,
-  `linked_list_allocator`, `spin`, dan `seq-macro`.
+  `linked_list_allocator`, dan `spin`; tidak ada proc-macro/build script, jadi
+  kernel bisa dibangun di dalam guest tanpa artefak host.
 - `kernel/GNUmakefile` masih menjalankan Cargo host untuk membangun userspace,
   TinyCC, dynamic userland, dan kernel, lalu menyalin artefak hasil build.
 - Build kernel menggunakan linker script high-half

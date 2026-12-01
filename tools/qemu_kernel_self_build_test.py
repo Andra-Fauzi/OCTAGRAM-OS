@@ -140,6 +140,15 @@ def send_line(monitor: socket.socket, command: str) -> None:
     time.sleep(0.5)
 
 
+def send_monitor_command(monitor: socket.socket, command: str) -> None:
+    """Send a QEMU monitor (HMP) command, ignoring a socket that is gone."""
+    try:
+        monitor.sendall(f"{command}\n".encode("ascii"))
+        time.sleep(0.5)
+    except OSError:
+        pass
+
+
 def fail(message: str) -> int:
     print(f"KERNEL-SELF-BUILD-FAIL: {message}")
     print("---- last serial characters ----")
@@ -284,6 +293,9 @@ def main() -> int:
             ok, _ = run("umount /mnt", "unmounted /mnt", 120, "unmount ESP")
             if not ok:
                 return fail("unmounting the new image ESP failed")
+            # Shut QEMU down through the monitor so it flushes the second disk
+            # before the next CI step boots that same file in a new QEMU.
+            send_monitor_command(monitor, "quit")
             print(
                 f"SELF-BUILD-IMAGE-READY: {IMAGE_DEVICE} carries the guest-built "
                 f"kernel ({kernel_size} bytes)"

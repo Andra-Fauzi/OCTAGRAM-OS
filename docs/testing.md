@@ -94,6 +94,14 @@ Debian/Ubuntu: `lld`).
   potongan 1 MiB, jadi file kernel yang jauh lebih besar dari heap kernel
   (32 MiB) tetap bisa ditulis ke FAT32, dan `mount` menerima nama partisi
   (`sata1p1`), bukan hanya disk utuh.
+- Job `qemu-tests` dipisah dari job `disk-image` supaya kegagalan boot tidak
+  memaksa build ulang userland, kernel, `ld` native, dan image 3,5 GiB.
+  Job build mengunggah `octagram-toolchain-disk` (image `.zst`), `octagram-live-iso`,
+  dan `octagram-boot-assets` (`kernel/kernel`, `limine/BOOTX64.EFI`); job tes
+  mengunduhnya, lalu `Re-run failed jobs` hanya mengulang job tes. Build `ld`
+  native juga di-cache (`octagram-ld-<hash script>`) dan dilewati bila
+  `build/toolchain/binutils-octagram/bin/ld` sudah ada, sedangkan sysroot
+  diambil dari artifact `octagram-sysroot` milik preflight.
 - `tools/qemu_self_built_image_boot_test.py` adalah fase kedua gate yang sama:
   boot image yang ESP-nya sudah ditimpa kernel hasil build guest, lalu wajibkan
   banner `OCTAGRAM-OS kernel v... rev=self-build` (stamp dari

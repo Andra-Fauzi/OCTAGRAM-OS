@@ -73,10 +73,23 @@ if [[ -z "$TARBALL" ]]; then
     TARBALL="$WORK/binutils-$VERSION.tar.xz"
     if [[ ! -s "$TARBALL" ]]; then
         echo "BINUTILS-LD-OCTAGRAM: downloading binutils $VERSION"
-        curl -fsSL --retry 3 -o "$TARBALL.part" \
-            "https://ftp.gnu.org/gnu/binutils/binutils-$VERSION.tar.xz" ||
-            fail "download failed"
-        mv "$TARBALL.part" "$TARBALL"
+        # CI runners occasionally get a 5xx or a dropped connection from one
+        # GNU mirror; fall back to the next mirror instead of failing the job.
+        downloaded=0
+        for url in \
+            "https://ftpmirror.gnu.org/binutils/binutils-$VERSION.tar.xz" \
+            "https://ftp.gnu.org/gnu/binutils/binutils-$VERSION.tar.xz" \
+            "https://mirrors.kernel.org/gnu/binutils/binutils-$VERSION.tar.xz"; do
+            echo "BINUTILS-LD-OCTAGRAM: trying $url"
+            if curl -fsSL --retry 3 --retry-delay 2 --retry-all-errors \
+                --connect-timeout 20 -o "$TARBALL.part" "$url"; then
+                mv "$TARBALL.part" "$TARBALL"
+                downloaded=1
+                break
+            fi
+            rm -f "$TARBALL.part"
+        done
+        ((downloaded)) || fail "download failed from every GNU mirror"
     fi
 fi
 [[ -s "$TARBALL" ]] || fail "empty tarball: $TARBALL"

@@ -898,6 +898,44 @@ stop_pids_file=$rust_checkout/build/stop-pids
 mkdir -p "$rust_checkout/build"
 rm -f "$budget_marker" "$stop_signal_file" "$stop_pids_file"
 
+# Stop x.py and everything it started, escalating INT -> TERM -> KILL. A
+# checkpoint may only be archived once nothing writes into the tree any more,
+# so both the budget watcher and an external cancellation go through here.
+stop_build_tree() {
+    for signal in INT TERM KILL; do
+        printf '%s\n' "$signal" > "$stop_signal_file"
+        build_tree_pids "$build_pid" > "$stop_pids_file"
+        kill_build_tree "$signal" "$build_pid"
+        grace=$stop_grace_int
+        case $signal in
+            TERM) grace=$stop_grace_term ;;
+            KILL) grace=$stop_grace_kill ;;
+        esac
+        waited=0
+        while [ "$waited" -lt "$grace" ] && kill -0 "$build_pid" 2>/dev/null; do
+            sleep 1
+            waited=$((waited + 1))
+        done
+        kill -0 "$build_pid" 2>/dev/null || return 0
+    done
+    return 0
+}
+
+# The runner sends SIGINT (then SIGTERM) when a job is cancelled, which happens
+# routinely here: a newer push replaces the running workflow through its
+# concurrency group. `wait` on x.py is interruptible once these traps are set,
+# so the build is stopped and pruned while the always-run checkpoint step still
+# has time to archive it instead of losing every hour already spent.
+external_cancel=
+on_external_cancel() {
+    if [ -z "$external_cancel" ]; then
+        external_cancel=$1
+        echo "bootstrap_rustc_octagram: received SIG$1; stopping the build for the checkpoint" >&2
+    fi
+}
+trap 'on_external_cancel INT' INT
+trap 'on_external_cancel TERM' TERM
+
 # x.py installs its own SIGINT handler and terminates the cargo/rustc children
 # it started, so the interrupted build leaves a usable incremental directory.
 ( cd "$rust_checkout" && exec ./x.py build --stage 2 --host "$HOST" \
@@ -918,27 +956,29 @@ if [ "$budget_seconds" -gt 0 ]; then
         # x.py finished before the budget: nothing to stop.
         kill -0 "$build_pid" 2>/dev/null || exit 0
         : > "$budget_marker"
-        for signal in INT TERM KILL; do
-            printf '%s\n' "$signal" > "$stop_signal_file"
-            build_tree_pids "$build_pid" > "$stop_pids_file"
-            kill_build_tree "$signal" "$build_pid"
-            grace=$stop_grace_int
-            case $signal in
-                TERM) grace=$stop_grace_term ;;
-                KILL) grace=$stop_grace_kill ;;
-            esac
-            waited=0
-            while [ "$waited" -lt "$grace" ] && kill -0 "$build_pid" 2>/dev/null; do
-                sleep 1
-                waited=$((waited + 1))
-            done
-            kill -0 "$build_pid" 2>/dev/null || exit 0
-        done
+        stop_build_tree
     ) &
     watcher=$!
 fi
 build_status=0
 wait "$build_pid" || build_status=$?
+if [ -n "$external_cancel" ]; then
+    if kill -0 "$build_pid" 2>/dev/null; then
+        stop_build_tree
+    fi
+    wait "$build_pid" 2>/dev/null || true
+    if [ -n "$watcher" ]; then
+        wait "$watcher" 2>/dev/null || true
+    fi
+    wait_for_stopped_children "$stop_pids_file"
+    stop_signal=$external_cancel
+    prune_checkpoint
+    write_state cancelled
+    echo "OCTAGRAM-RUSTC-BUILD-CANCELLED: the job was cancelled; the build directory is kept" >&2
+    echo "bootstrap_rustc_octagram:   $rust_checkout/build" >&2
+    echo "bootstrap_rustc_octagram: rerun the same command to continue from here." >&2
+    exit 75
+fi
 if [ -n "$watcher" ]; then
     wait "$watcher" 2>/dev/null || true   # exits by itself within ~5 seconds
 fi
@@ -966,6 +1006,10 @@ if [ -f "$budget_marker" ]; then
     fi
 fi
 if [ "$build_status" -ne 0 ]; then
+    # A failed build is checkpointed too: the next run resumes the incremental
+    # directory instead of recompiling everything, so prune it like the
+    # incomplete path before the cache save step archives it.
+    prune_checkpoint
     write_state failed
     echo "bootstrap_rustc_octagram: error: x.py failed with status $build_status" >&2
     exit 1

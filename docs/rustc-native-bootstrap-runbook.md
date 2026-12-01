@@ -268,5 +268,11 @@ yang disediakan di atas.
   `stage0-sysroot` dibuang: keduanya disalin ulang dari toolchain rustup yang
   dipin di run berikutnya dan tidak memengaruhi fingerprint cargo, sehingga
   checkpoint rustc lebih kecil dan muat di kuota cache 10 GB repo.
+  Checkpoint tidak hanya disimpan saat berhenti di budget: bootstrap yang gagal
+  (`failed`) dan job yang dibatalkan (`cancelled`, misalnya push baru yang
+  menggantikan run ini lewat concurrency group) juga meninggalkan tree yang bisa
+  di-`--resume`. Script menangkap `SIGINT`/`SIGTERM`, menghentikan `x.py` beserta
+  anak-anaknya, membuang stage0, lalu keluar dengan 75 supaya step simpan
+  checkpoint mengarsipkan tree yang sudah diam.
   `status-summary` melaporkan `overall=incomplete` untuk run yang berhenti di
   budget, bukan gagal.

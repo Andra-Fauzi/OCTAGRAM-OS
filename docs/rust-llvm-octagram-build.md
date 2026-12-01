@@ -266,9 +266,13 @@ Konsekuensi yang perlu diketahui:
 - Cache checkpoint bisa beberapa GB. Simpan satu checkpoint per hash input;
   kalau kuota 10 GB repo kurang, naikkan *Cache size eviction limit* di
   Settings → Actions (di atas 10 GB ditagih) atau pakai runner yang lebih besar.
-- Job yang dibatalkan tidak pernah sampai ke step simpan checkpoint. Karena itu
-  workflow memakai `cancel-in-progress: false`: push baru mengantre dan
-  melanjutkan dari checkpoint, bukan mematikan build yang sedang jalan.
+- Push baru membatalkan run yang sedang berjalan (`cancel-in-progress: true`).
+  Pembatalan karena itu bukan jalan buntu: script libLLVM menangkap `INT`/`TERM`
+  dan menunggu ninja berhenti, bootstrap rustc menangkap `INT`/`TERM` lalu
+  menghentikan `x.py`, dan step simpan checkpoint berjalan lewat `always()` /
+  `cancelled()` sehingga tree tetap terarsip. Bootstrap yang gagal juga
+  menyimpan checkpoint-nya (state `failed`), jadi run berikutnya melanjutkan
+  dari tree yang sama selama hash input tidak berubah.
 - `workflow_dispatch` punya input `time_budget` (menit) dan `fresh_build`
   (buang checkpoint dan mulai dari nol, misalnya setelah mengubah flag CMake
   yang tidak tercakup hash).
@@ -287,7 +291,7 @@ menghitung stempel build dari `git diff`/`git status`.
 
 Supaya checkpoint itu muat di kuota **10 GB per repo**, `prune_checkpoint`
 membuang `build/<host>/stage0` dan `stage0-sysroot` sebelum menulis state
-`incomplete`. Keduanya salinan toolchain rustup yang dipin: stage0 disalin ulang
+`incomplete`/`cancelled`. Keduanya salinan toolchain rustup yang dipin: stage0 disalin ulang
 ke `build/<host>/stage0` dan `stage0-sysroot` diisi ulang dari
 `initial_sysroot` setiap run, dan keduanya tidak dipakai sebagai input
 fingerprint cargo maupun stempel bootstrap (yang berbasis hash isi). Jadi
@@ -298,11 +302,19 @@ tetap ikut karena itulah progres build-nya. Setiap run tetap menulis key baru
 paling lama dipakai; kalau beberapa generasi masih tidak muat, naikkan *Cache
 size eviction limit* di Settings → Actions.
 
+Checkpoint rustc disimpan untuk tiga akhir yang bisa dilanjutkan: berhenti di
+budget (`incomplete`), gagal (`failed`), dan dibatalkan (`cancelled`).
+Pembatalan ditangani script sendiri: `SIGINT`/`SIGTERM` dari runner menghentikan
+`x.py` (dengan eskalasi yang sama) sebelum step simpan checkpoint mengarsipkan
+tree, sehingga `--resume` di run berikutnya tidak membaca tree yang masih
+ditulis.
+
 Pemeriksaan kontrak ini ada di `tools/check_octagram_llvm_ci.py` (dijalankan
 job `fixture` di `octagram-llvm-config.yml`): timeout kedua job di bawah 360
-menit, budget di bawah timeout, checkpoint di-restore lewat prefix dan hanya
-disimpan saat `incomplete`, install tree hanya di-cache setelah verifikasi, dan
-kedua script mendukung `--time-budget`/`--resume`/`--status` serta exit 75.
+menit, budget di bawah timeout, checkpoint di-restore lewat prefix dan disimpan
+saat `incomplete`, gagal, atau dibatalkan, install tree hanya di-cache setelah
+verifikasi, dan kedua script mendukung `--time-budget`/`--resume`/`--status`
+serta exit 75.
 
 ### Workflow cepat: `octagram-llvm-config.yml`
 

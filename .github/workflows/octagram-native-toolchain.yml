@@ -779,6 +779,21 @@ jobs:
           restore-keys: |
             octagram-rust-build-${{ env.LLVM_VERSION }}-${{ hashFiles('tools/bootstrap_rustc_octagram.sh', 'tools/patch_rust_llvm_octagram.py', 'tools/octagram-rust-linker.sh', 'tools/host_llvm_config_wrapper.py', 'tools/apply_rust_libc_octagram.py', 'tools/apply_rust_octagram_host_target.py', 'tools/patch_rust_std_octagram.py', 'tools/patch_getrandom_octagram.py', 'tools/patch_errno_octagram.py', 'tools/patch_tempfile_octagram.py', 'tools/patch_filetime_octagram.py', 'tools/patch_socket2_octagram.py', 'tools/patch_rustix_octagram.py', 'tools/patch_terminal_size_octagram.py', 'tools/patch_ctrlc_octagram.py', 'tools/patch_nix_octagram.py', 'tools/patch_openssl_src_octagram.py', 'patches/rustix-1.1.6-octagram.patch', 'tools/stage_octagram_toolchain.sh', 'tools/stage_rust_none_core.sh', 'patches/rust/**', 'patches/rust-std/**', 'patches/libc/**', 'patches/rust-libc/**', 'user/toolchain/**', 'user/include/**', 'user/*.c') }}-
 
+      - name: Report the restored rustc checkpoint
+        # Make a resume visible in the log. The state file names the phase the
+        # previous run stopped in; a tree restored without one only carries the
+        # checkout, so the bootstrap restarts its build phase from there.
+        if: steps.rustc-cache.outputs.cache-matched-key != ''
+        run: |
+          set -euo pipefail
+          state=build/toolchain/rust/build/octagram-build-state.json
+          echo "RUSTC-CHECKPOINT-RESTORED: ${{ steps.rustc-cache.outputs.cache-matched-key }}"
+          if [ -f "$state" ]; then
+            cat "$state"
+          else
+            echo "::warning title=Checkpoint without state::the restored tree has no build state; the build phase starts over from the checkout"
+          fi
+
       - name: Prepare rustc bootstrap
         if: env.RUSTC_MODE == 'prepare-only'
         run: |
@@ -805,6 +820,8 @@ jobs:
           if [ -d build/toolchain/rust/.git ]; then
             args+=(--resume)
             echo "RESUME: continuing the restored rust checkout/build directory"
+          else
+            echo "NO-CHECKPOINT: no restored rust checkout; cloning and starting from scratch"
           fi
           if [ "${FRESH_BUILD:-false}" = "true" ]; then
             args+=(--clean)
@@ -859,19 +876,35 @@ jobs:
           fi
 
       - name: Save rustc bootstrap checkpoint
-        # Only an interrupted bootstrap needs the tree; the staged toolchain is
-        # the finished product. Cache storage is 10 GB per repository by
-        # default, so keep one tree per inputs hash and do not fail the run if
-        # the save is refused.
+        # Save every tree the next run can continue from: a budget stop exits 75
+        # with incomplete=true, a failed bootstrap keeps its incremental build
+        # directory, and a cancelled run (a newer push replaces the running
+        # workflow through its concurrency group) is stopped by the script's
+        # SIGINT/SIGTERM trap before this step archives it. Only a finished
+        # build is skipped, and even then the save may be refused without
+        # failing the run: cache storage is 10 GB per repository by default, so
+        # keep one tree per inputs hash.
         if: >-
           always() &&
-          steps.rustc-build.outputs.incomplete == 'true' &&
-          steps.rustc-checkpoint.outputs.present == 'true'
+          steps.rustc-checkpoint.outputs.present == 'true' &&
+          (steps.rustc-build.outputs.incomplete == 'true' ||
+           steps.rustc-build.outcome == 'failure' ||
+           steps.rustc-build.outcome == 'cancelled' ||
+           cancelled())
+        id: rustc-save
         continue-on-error: true
         uses: actions/cache/save@v4
         with:
           path: build/toolchain/rust
           key: ${{ steps.rustc-cache.outputs.cache-primary-key }}
+
+      - name: Warn when the rustc checkpoint could not be saved
+        # A refused save is otherwise invisible: the next run prints "Cache not
+        # found" and restarts from zero. Name the cause (10 GB repository cache
+        # quota) instead of leaving the user to guess why resume stopped.
+        if: always() && steps.rustc-save.outcome == 'failure'
+        run: |
+          echo "::warning title=Rustc checkpoint not saved::GitHub refused to cache build/toolchain/rust (repository cache quota or entry size). The next run starts the bootstrap from scratch; raise the cache eviction limit in Settings -> Actions, or reduce the tree."
 
       - name: Verify staged toolchain
         if: success() && env.RUSTC_MODE == 'full' && steps.rustc-build.outputs.incomplete != 'true'

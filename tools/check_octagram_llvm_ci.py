@@ -258,6 +258,20 @@ def main() -> int:
         '"stop_signal": "$stop_signal"',
         "bootstrap_rustc_octagram.sh must record which signal stopped the build",
     )
+    # The concurrency group cancels a running rustc job as soon as a newer push
+    # arrives, so the cancellation path is the normal way a long bootstrap ends.
+    # It has to stop x.py itself and leave a resumable state, or the always-run
+    # checkpoint step archives a tree that is still being written.
+    require(
+        bootstrap,
+        "trap 'on_external_cancel INT' INT",
+        "bootstrap_rustc_octagram.sh must stop the build when the job is cancelled",
+    )
+    require(
+        bootstrap,
+        "write_state cancelled",
+        "bootstrap_rustc_octagram.sh must record a cancelled bootstrap as resumable",
+    )
     # The rustc checkpoint is the largest cache entry: drop the stage0 compiler
     # tree, which bootstrap re-copies from the pinned toolchain, instead of
     # pushing the repository past its 10 GB cache quota.
@@ -1304,7 +1318,17 @@ def main() -> int:
         require(
             rustc_save,
             "incomplete == 'true'",
-            "rustc checkpoint must only be saved for an incomplete bootstrap",
+            "rustc checkpoint must be saved for an incomplete bootstrap",
+        )
+        require(
+            rustc_save,
+            "steps.rustc-build.outcome == 'failure'",
+            "a failed rustc bootstrap must keep its checkpoint for the next run",
+        )
+        require(
+            rustc_save,
+            "cancelled()",
+            "the rustc checkpoint save must run in the cancelled workflow context",
         )
         require(
             rustc_save,

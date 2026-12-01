@@ -41,7 +41,7 @@ def serial_text() -> str:
 
 
 PROMPT = re.compile(r"octagram:[^\n]*\$ ")
-NONZERO_EXIT = re.compile(r"program exited with status (?!0\\b)\\d+")
+NONZERO_EXIT = re.compile(r"program exited with status (?!0\b)\d+")
 
 
 class Progress:
@@ -253,11 +253,11 @@ def main() -> int:
         # ELF image, and that is what the static-binary dladdr implementation
         # in user/runtime.c has to get right for a compile to start at all.
         tests = [
-            (f"{guest_sysroot}/bin/rustc --version", re.compile(r"\\brustc\\s+\\d"), "rustc"),
-            (f"{guest_sysroot}/bin/cargo --version", re.compile(r"\\bcargo\\s+\\d"), "cargo"),
+            (f"{guest_sysroot}/bin/rustc --version", re.compile(r"\brustc\s+\d"), "rustc"),
+            (f"{guest_sysroot}/bin/cargo --version", re.compile(r"\bcargo\s+\d"), "cargo"),
             (
                 f"{guest_sysroot}/bin/rustc --print sysroot",
-                re.compile(rf"(?m)^{re.escape(guest_sysroot)}[ \\t\\r]*$"),
+                re.compile(rf"(?m)^{re.escape(guest_sysroot)}[ \t\r]*$"),
                 "sysroot",
             ),
         ]

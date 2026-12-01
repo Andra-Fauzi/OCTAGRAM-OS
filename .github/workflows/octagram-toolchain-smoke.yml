@@ -84,8 +84,8 @@ jobs:
         shell: bash
         run: |
           set -Eeuo pipefail
-          code="$(find /usr/share/OVMF -maxdepth 1 -type f \\( -name 'OVMF_CODE_4M.fd' -o -name 'OVMF_CODE.fd' \\) -print -quit)"
-          vars_template="$(find /usr/share/OVMF -maxdepth 1 -type f \\( -name 'OVMF_VARS_4M.fd' -o -name 'OVMF_VARS.fd' \\) -print -quit)"
+          code="$(find /usr/share/OVMF -maxdepth 1 -type f \( -name 'OVMF_CODE_4M.fd' -o -name 'OVMF_CODE.fd' \) -print -quit)"
+          vars_template="$(find /usr/share/OVMF -maxdepth 1 -type f \( -name 'OVMF_VARS_4M.fd' -o -name 'OVMF_VARS.fd' \) -print -quit)"
           test -s "$code" || { echo "OVMF code firmware not found"; exit 1; }
           test -s "$vars_template" || { echo "OVMF vars template not found"; exit 1; }
           cp "$vars_template" "$RUNNER_TEMP/OVMF_VARS.fd"

@@ -1366,6 +1366,14 @@ jobs:
             cat /tmp/qemu-self-build.stderr 2>/dev/null || true
             exit 1
           fi
+          # The harness asks QEMU to quit so the second disk is flushed; wait
+          # for that exit instead of letting the cleanup trap SIGTERM it.
+          for _ in $(seq 1 120); do
+            kill -0 "$qemu_pid" 2>/dev/null || break
+            sleep 0.5
+          done
+          wait "$qemu_pid" 2>/dev/null || true
+          trap - EXIT
           echo "QEMU-KERNEL-SELF-BUILD-PASS"
 
       - name: Boot the kernel image built by the guest

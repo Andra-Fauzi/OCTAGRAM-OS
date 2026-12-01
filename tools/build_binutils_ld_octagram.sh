@@ -153,6 +153,37 @@ for path in list(root.rglob("*.c")) + list(root.rglob("*.h")):
 print(f"BINUTILS-LD-OCTAGRAM: removed {patched} duplicate errno declarations")
 PY
 
+# 3b. Replace obsolete mktemp in libiberty -------------------------------
+# OCTAGRAM libc intentionally exposes the safer mkstemp() API, not mktemp().
+# binutils 2.42's compatibility-only choose_temp_base() still calls mktemp(),
+# which is both undeclared by the target headers and unsafe. Reserve a unique
+# name with mkstemp(), then release it because this legacy API returns a name
+# for its caller to create later.
+python3 - "$SRC/libiberty/choose-temp.c" <<'PY'
+from pathlib import Path
+import sys
+
+path = Path(sys.argv[1])
+text = path.read_text()
+old = """  if (mktemp (temp_filename) == 0)
+    abort ();
+  return temp_filename;
+"""
+new = """  int fd = mkstemp (temp_filename);
+  if (fd < 0)
+    abort ();
+  close (fd);
+  unlink (temp_filename);
+  return temp_filename;
+"""
+if old not in text:
+    if "mkstemp (temp_filename)" not in text:
+        raise SystemExit("choose-temp.c: expected legacy mktemp call was not found")
+else:
+    path.write_text(text.replace(old, new, 1))
+print("BINUTILS-LD-OCTAGRAM: choose_temp_base uses mkstemp instead of mktemp")
+PY
+
 # 4. Configure and build ld only ------------------------------------------
 BUILD="$WORK/build"
 mkdir -p "$BUILD"

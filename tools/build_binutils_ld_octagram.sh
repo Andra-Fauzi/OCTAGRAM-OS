@@ -207,6 +207,17 @@ export CC=x86_64-octagram-gcc
 export AR=ar
 export RANLIB=ranlib
 
+# bfd's AC_ZSTD asks pkg-config for libzstd and, on a stock CI runner, finds the
+# host package even though the OCTAGRAM sysroot has no zstd.h. The resulting
+# HAVE_ZSTD then breaks bfd/compress.c ("zstd.h: No such file or directory")
+# because this is a cross build: OCTAGRAM headers come only from the sysroot.
+# zstd compressed debug sections are optional, so keep pkg-config away from the
+# host's .pc files and ask for no zstd support. zlib keeps working because
+# binutils builds and includes its bundled copy (--with-system-zlib is off).
+export PKG_CONFIG_LIBDIR="$WORK/empty-pkgconfig"
+export PKG_CONFIG_PATH=
+mkdir -p "$PKG_CONFIG_LIBDIR"
+
 if [[ ! -f Makefile ]]; then
     echo "BINUTILS-LD-OCTAGRAM: configuring binutils $VERSION for x86_64-unknown-octagram"
     "$SRC/configure" \
@@ -214,6 +225,7 @@ if [[ ! -f Makefile ]]; then
         --host=x86_64-unknown-octagram \
         --target=x86_64-unknown-octagram \
         --prefix=/usr \
+        --without-zstd \
         --disable-nls \
         --disable-werror \
         --disable-shared \
@@ -228,6 +240,14 @@ if [[ ! -f Makefile ]]; then
         --disable-libctf > configure.log 2>&1 ||
         { tail -n 60 configure.log >&2; fail "configure failed"; }
 fi
+
+# A configure that still enabled zstd would fail much later with a confusing
+# missing-header error, so reject it here and name the cause.
+for config_header in "$BUILD/bfd/config.h" "$BUILD/ld/config.h"; do
+    if [[ -f "$config_header" ]] && grep -q '^#define HAVE_ZSTD' "$config_header"; then
+        fail "$(basename "$(dirname "$config_header")") was configured with zstd, but the OCTAGRAM sysroot has no zstd.h"
+    fi
+done
 
 echo "BINUTILS-LD-OCTAGRAM: building ld with -j$JOBS"
 # MAKEINFO=true: the release tarball ships generated docs, but binutils still

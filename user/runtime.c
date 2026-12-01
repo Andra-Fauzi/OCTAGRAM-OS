@@ -9596,34 +9596,45 @@ __attribute__((weak)) int dlclose(void *handle)
  * loader to register __oct_dladdr_hook.
  */
 
-/* argv[0] points into the initial stack, which stays mapped for the life of
- * the process. */
+/* argv[0] and the auxiliary vector both point into the initial stack,
+ * which stays mapped for the life of the process. Keep auxv independent of
+ * environ: setenv()/unsetenv() may replace that array after startup. */
 static const char *oct_argv0;
+static const uintptr_t *oct_initial_auxv;
 
 void __oct_record_initial_stack(const uintptr_t *stack)
 {
-    if (stack != NULL && stack[0] != 0) {
-        oct_argv0 = (const char *)stack[1];
+    oct_argv0 = NULL;
+    oct_initial_auxv = NULL;
+    if (stack == NULL) {
+        return;
+    }
+
+    uintptr_t argc = stack[0];
+    if (argc == 0 || argc >= 65536 || stack[argc + 1] != 0) {
+        return;
+    }
+
+    oct_argv0 = (const char *)stack[1];
+
+    /* Initial stack: argc, argv[argc], NULL, envp[...], NULL, auxv[...]. */
+    const uintptr_t *cursor = stack + argc + 2;
+    for (size_t index = 0; index < 65536; ++index) {
+        if (cursor[index] == 0) {
+            oct_initial_auxv = cursor + index + 1;
+            return;
+        }
     }
 }
 
-/* Walks envp to its NULL terminator, then reads the auxiliary vector the kernel
- * placed right after it; mirrors oct_tls_from_auxiliary_vector(). */
+/* Read the auxiliary vector captured before application code can replace
+ * environ. It is part of the original process stack, not the current envp. */
 static int oct_dladdr_auxv_lookup(uintptr_t wanted, uintptr_t *value)
 {
-    if (environ == NULL) {
+    const uintptr_t *auxiliary = oct_initial_auxv;
+    if (auxiliary == NULL) {
         return 0;
     }
-    char **environment_end = environ;
-    unsigned int environment_count = 0;
-    while (environment_count < 65 && environment_end[environment_count] != NULL) {
-        ++environment_count;
-    }
-    if (environment_count == 65) {
-        return 0;
-    }
-    const uintptr_t *auxiliary =
-        (const uintptr_t *)(environment_end + environment_count + 1);
     for (unsigned int index = 0; index < 128; ++index) {
         if (auxiliary[index * 2] == OCT_AT_NULL) {
             break;
@@ -9703,6 +9714,15 @@ static const char *oct_dladdr_program_path(void)
     return NULL;
 }
 
+static int oct_dladdr_fail(const char *reason)
+{
+    static const char prefix[] = "dladdr: ";
+    (void)write(2, prefix, sizeof(prefix) - 1);
+    (void)write(2, reason, strlen(reason));
+    (void)write(2, "\n", 1);
+    return 0;
+}
+
 static int oct_dladdr_static(const void *address, Dl_info *info)
 {
     uintptr_t program_headers = 0;
@@ -9711,13 +9731,13 @@ static int oct_dladdr_static(const void *address, Dl_info *info)
     if (!oct_dladdr_auxv_lookup(OCT_AT_PHDR, &program_headers)
         || !oct_dladdr_auxv_lookup(OCT_AT_PHENT, &header_size)
         || !oct_dladdr_auxv_lookup(OCT_AT_PHNUM, &header_count)) {
-        return 0;
+        return oct_dladdr_fail("no auxiliary vector");
     }
     if (program_headers == 0 || header_size != sizeof(OctElf64ProgramHeader)
         || header_count == 0 || header_count > 128
         || program_headers > UINTPTR_MAX
                - header_count * sizeof(OctElf64ProgramHeader)) {
-        return 0;
+        return oct_dladdr_fail("bad program headers");
     }
 
     const uintptr_t target = (uintptr_t)address;
@@ -9752,7 +9772,7 @@ static int oct_dladdr_static(const void *address, Dl_info *info)
 
     const char *path = oct_dladdr_program_path();
     if (path == NULL) {
-        return 0;
+        return oct_dladdr_fail("cannot resolve program path from argv[0]");
     }
     info->dli_fname = path;
     info->dli_fbase = (void *)base;

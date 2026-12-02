@@ -1719,6 +1719,34 @@ static uintptr_t oct_tls_aligned_size(void)
     return aligned_size;
 }
 
+#if !defined(OCTAGRAM_SHARED)
+struct __oct_tls_index {
+    uintptr_t module;
+    uintptr_t offset;
+};
+
+/*
+ * Global-dynamic TLS (`TLSGD`/`TLSLD`). The native `ld` fills a two-word
+ * descriptor with the module id and the offset inside that module's TLS block,
+ * then passes its address here. A statically linked OCTAGRAM program has
+ * exactly one module (the executable), so module 0 names this thread's own
+ * block, which starts one aligned block below the thread pointer.
+ */
+void *__tls_get_addr(struct __oct_tls_index *index)
+{
+    if (index == NULL || index->module != 0) {
+        return NULL;
+    }
+    int64_t thread_pointer = oct_get_thread_pointer();
+    uintptr_t aligned_size = oct_tls_aligned_size();
+    if (thread_pointer <= 0 || aligned_size == 0 || index->offset > aligned_size) {
+        return NULL;
+    }
+    return (unsigned char *)(uintptr_t)thread_pointer - aligned_size
+           + index->offset;
+}
+#endif
+
 static void oct_tls_release(void *thread_pointer)
 {
     uintptr_t aligned_size = oct_tls_aligned_size();

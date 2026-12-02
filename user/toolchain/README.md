@@ -66,8 +66,9 @@ rustc -C linker=user/toolchain/bin/x86_64-octagram-gcc ...
   semua header lain dari sysroot agar header glibc tidak pernah terpakai.
 - Flag ABI diulang **setelah** argumen pemanggil: `-fno-pie -fno-pic` dan
   `-DOCTAGRAM_TLS_ERRNO`. Tanpa itu, `-fPIC` dari CMake membuat objek memakai
-  model TLS global-dynamic (`__tls_get_addr`, tidak ada di libc), dan `errno`
-  akan terlihat sebagai variabel non-TLS sementara `libc.a` mendefinisikannya
+  model TLS global-dynamic (`__tls_get_addr` kini ada untuk link statis, tapi
+  driver tetap memilih local-exec agar tidak bergantung pada deskriptor), dan
+  `errno` akan terlihat sebagai variabel non-TLS sementara `libc.a` mendefinisikannya
   sebagai TLS; keduanya gagal saat link dengan pesan
   "TLS reference ... mismatches non-TLS reference".
 - Nama library Unix standar (`libm.a`, `librt.a`, `libdl.a`, `libpthread.a`)

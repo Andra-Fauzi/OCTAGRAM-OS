@@ -300,6 +300,12 @@ Milestone M0–M7 pada dokumen tersebut adalah sumber status dan acceptance gate
   - [x] PC-relative GOT relocations `GOTPCREL`/`GOTPCRELX`/`REX_GOTPCRELX`/`GOTPC32` dengan slot writable per simbol (host tests)
   - [x] Static TLS local-exec: template `PT_TLS` dari `.tdata`/`.tbss`, relokasi `TPOFF32`/`TPOFF64`, dan initial-exec `GOTTPOFF` (host tests)
   - [ ] PLT dinamis, dynamic TLS (`TLSGD`/`TLSLD`), dan antarmuka `cc/as/ld` canonical
+    - [x] Dynamic TLS `TLSGD`/`TLSLD` di `ld` native: deskriptor dua kata
+      (module 0 + offset dari awal blok TLS), `DTPMOD32/64` = 0,
+      `DTPOFF32/64` = `S + A - template`, dan `__tls_get_addr` di
+      `user/runtime.c` (uji host `links_dynamic_tls_descriptor_and_dtpoff_for_tlsgd`,
+      `shares_one_module_descriptor_for_tlsld`)
+    - [ ] PLT dinamis (masih `PLT32` langsung) dan antarmuka `cc/as/ld` canonical
 - [ ] M3: native build orchestrator dengan dependency dan incremental rebuild
   - [x] Make serial, include, single-stem pattern, `.PHONY`, order-only, incremental mtime rebuild, `-B` (QEMU)
   - [ ] Build manifest native dan full shell recipe semantics

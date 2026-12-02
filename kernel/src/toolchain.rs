@@ -2824,14 +2824,16 @@ pub fn link_elf_object(object: &[u8]) -> Result<Vec<u8>, ToolchainError> {
 ///
 /// Supported relocations: R_X86_64_64, PC64, PC32, PLT32, 32, 32S, the PC-relative
 /// GOT forms (GOTPCREL, GOTPCRELX, REX_GOTPCRELX, GOTPC32), the static TLS
-/// local-exec forms (TPOFF64, TPOFF32), and initial-exec TLS (`GOTTPOFF`, where
-/// the GOT slot holds `S - TP`). TLS sections are collected into a
+/// local-exec forms (TPOFF64, TPOFF32), initial-exec TLS (`GOTTPOFF`, where
+/// the GOT slot holds `S - TP`), and dynamic TLS (`TLSGD`/`TLSLD`, where a
+/// two-word descriptor holds module 0 and the offset from the start of the
+/// TLS block for `__tls_get_addr`, plus `DTPMOD32/64` = 0 and
+/// `DTPOFF32/64` = `S + A - template`). TLS sections are collected into a
 /// `PT_TLS` template inside the writable data segment; the runtime in
-/// `user/runtime.c` copies that template and sets the thread pointer to the
-/// aligned end of the block, matching the `TPOFF` convention below.
-/// Dynamic PLT construction, dynamic TLS (`TLSGD`/`TLSLD`/`GOTTPOFF`), and
-/// COMMON symbols remain rejected; static archives are handled by
-/// [`link_elf_inputs`].
+/// `user/runtime.c` copies that template, sets the thread pointer to the
+/// aligned end of the block, and turns a descriptor into an address.
+/// Dynamic PLT construction and COMMON symbols remain rejected; static
+/// archives are handled by [`link_elf_inputs`].
 pub fn link_elf_objects(objects: &[&[u8]]) -> Result<Vec<u8>, ToolchainError> {
     if objects.is_empty() || objects.len() > MAX_ELF_LINKED_OBJECTS {
         return Err(ToolchainError::InvalidElfObject);
@@ -3039,6 +3041,25 @@ pub fn link_elf_objects(objects: &[&[u8]]) -> Result<Vec<u8>, ToolchainError> {
     let mut has_got_base_relocation = false;
     let mut got_by_name: BTreeMap<(Vec<u8>, bool), usize> = BTreeMap::new();
     let mut got_by_local: BTreeMap<(usize, usize, bool), usize> = BTreeMap::new();
+
+    // Dynamic TLS (`TLSGD`/`TLSLD`) passes the address of a two-word
+    // descriptor to `__tls_get_addr`: the module id and the offset inside
+    // that module's TLS block. A static link has exactly one module (the
+    // executable), so every descriptor names module 0 and only the offset
+    // word has to be filled in. `TLSLD` asks for the module itself and
+    // therefore shares one descriptor with an offset of 0.
+    struct TlsDescriptor {
+        object_index: usize,
+        symbol_index: usize,
+        data_offset: usize,
+        address: u64,
+        /// `TLSLD`: the descriptor names the module, not one symbol.
+        module: bool,
+    }
+    let mut tls_descriptors: Vec<TlsDescriptor> = Vec::new();
+    let mut tls_descriptor_by_name: BTreeMap<Vec<u8>, usize> = BTreeMap::new();
+    let mut tls_descriptor_by_local: BTreeMap<(usize, usize), usize> = BTreeMap::new();
+    let mut module_descriptor: Option<usize> = None;
     for (object_index, (object, parsed)) in objects.iter().zip(parsed_objects.iter()).enumerate() {
         for section in &parsed.sections {
             if section.section_type != ELF_SHT_RELA
@@ -3064,7 +3085,7 @@ pub fn link_elf_objects(objects: &[&[u8]]) -> Result<Vec<u8>, ToolchainError> {
                     has_got_base_relocation = true;
                     continue;
                 }
-                if !matches!(kind, 9 | 22 | 41 | 42) {
+                if !matches!(kind, 9 | 19 | 20 | 22 | 41 | 42) {
                     continue;
                 }
                 let tpoff = kind == 22;
@@ -3109,6 +3130,35 @@ pub fn link_elf_objects(objects: &[&[u8]]) -> Result<Vec<u8>, ToolchainError> {
                     .position(|byte| *byte == 0)
                     .ok_or(ToolchainError::InvalidElfObject)?;
                 let name = tail[..length].to_vec();
+                if matches!(kind, 19 | 20) {
+                    let module = kind == 20;
+                    let duplicate = if module {
+                        module_descriptor.is_some()
+                    } else if binding == 0 {
+                        tls_descriptor_by_local.contains_key(&(object_index, symbol_index))
+                    } else {
+                        tls_descriptor_by_name.contains_key(&name)
+                    };
+                    if duplicate {
+                        continue;
+                    }
+                    let index = tls_descriptors.len();
+                    if module {
+                        module_descriptor = Some(index);
+                    } else if binding == 0 {
+                        tls_descriptor_by_local.insert((object_index, symbol_index), index);
+                    } else {
+                        tls_descriptor_by_name.insert(name.clone(), index);
+                    }
+                    tls_descriptors.push(TlsDescriptor {
+                        object_index,
+                        symbol_index,
+                        data_offset: 0,
+                        address: 0,
+                        module,
+                    });
+                    continue;
+                }
                 let duplicate = if binding == 0 {
                     got_by_local.contains_key(&(object_index, symbol_index, tpoff))
                 } else {
@@ -3174,6 +3224,43 @@ pub fn link_elf_objects(objects: &[&[u8]]) -> Result<Vec<u8>, ToolchainError> {
         }
     }
 
+    // Reserve two pointer words per dynamic TLS descriptor after the GOT
+    // slots and before the TLS template, so the descriptor address is known
+    // before any relocation is applied. BSS offsets follow the same shift.
+    if !tls_descriptors.is_empty() {
+        let data_len_before = data.len();
+        let start = align_up(data_len_before, 8)?;
+        data.resize(start, 0);
+        let storage = tls_descriptors
+            .len()
+            .checked_mul(16)
+            .ok_or(ToolchainError::OutOfBounds)?;
+        data.resize(
+            start
+                .checked_add(storage)
+                .ok_or(ToolchainError::OutOfBounds)?,
+            0,
+        );
+        for (index, descriptor) in tls_descriptors.iter_mut().enumerate() {
+            descriptor.data_offset = start
+                .checked_add(index.checked_mul(16).ok_or(ToolchainError::OutOfBounds)?)
+                .ok_or(ToolchainError::OutOfBounds)?;
+        }
+        let shift = data
+            .len()
+            .checked_sub(data_len_before)
+            .ok_or(ToolchainError::OutOfBounds)?;
+        for parsed in parsed_objects.iter_mut() {
+            for placement in parsed.placements.iter_mut() {
+                if let Some(ElfPlacement::Bss(start)) = placement {
+                    *start = start
+                        .checked_add(shift)
+                        .ok_or(ToolchainError::OutOfBounds)?;
+                }
+            }
+        }
+    }
+
     // Place the file-backed part of the TLS template at the end of the data
     // image. BSS offsets are relative to the data base, so they shift again.
     let tls_filesz = tls_data.len();
@@ -3222,6 +3309,11 @@ pub fn link_elf_objects(objects: &[&[u8]]) -> Result<Vec<u8>, ToolchainError> {
     let got_base_address = got_base_offset
         .map(|offset| data_vaddr.checked_add(offset as u64).ok_or(ToolchainError::OutOfBounds))
         .transpose()?;
+    for descriptor in tls_descriptors.iter_mut() {
+        descriptor.address = data_vaddr
+            .checked_add(descriptor.data_offset as u64)
+            .ok_or(ToolchainError::OutOfBounds)?;
+    }
     let data_memory_size = data
         .len()
         .checked_add(bss_size)
@@ -3441,7 +3533,7 @@ pub fn link_elf_objects(objects: &[&[u8]]) -> Result<Vec<u8>, ToolchainError> {
                     .ok_or(ToolchainError::InvalidElfObject)?;
                 // R_X86_64_GOTPC32 computes the GOT base (G + A - P);
                 // its symbol index is not used to select a per-symbol slot.
-                let (symbol_value, symbol_size) = if kind == 26 {
+                let (symbol_value, symbol_size) = if kind == 26 || kind == 20 {
                     (0, 0)
                 } else if symbol.binding == 0 {
                     (
@@ -3457,8 +3549,8 @@ pub fn link_elf_objects(objects: &[&[u8]]) -> Result<Vec<u8>, ToolchainError> {
                 };
 
                 let relocation_size = match kind {
-                    1 | 18 | 24 | 33 => 8,
-                    2 | 4 | 9 | 10 | 11 | 22 | 23 | 26 | 32 | 41 | 42 => 4,
+                    1 | 17 | 18 | 24 | 33 | 38 => 8,
+                    2 | 4 | 9 | 10 | 11 | 16 | 19 | 20 | 21 | 22 | 23 | 26 | 32 | 41 | 42 => 4,
                     _ => return Err(ToolchainError::UnsupportedRelocation),
                 };
                 if relocation_offset
@@ -3467,6 +3559,22 @@ pub fn link_elf_objects(objects: &[&[u8]]) -> Result<Vec<u8>, ToolchainError> {
                 {
                     return Err(ToolchainError::OutOfBounds);
                 }
+
+                // Dynamic TLS offsets count from the start of the module's
+                // TLS block, not from the thread pointer, and a static link
+                // has a single module, so DTPMOD (16/17) is 0 and DTPOFF
+                // (21/38) is S + A - tls_vaddr.
+                let symbol_value = if matches!(kind, 21 | 38) {
+                    let tls_end = tls_vaddr
+                        .checked_add(tls_memsz as u64)
+                        .ok_or(ToolchainError::OutOfBounds)?;
+                    if tls_memsz == 0 || symbol_value < tls_vaddr || symbol_value > tls_end {
+                        return Err(ToolchainError::InvalidElfObject);
+                    }
+                    symbol_value - tls_vaddr
+                } else {
+                    symbol_value
+                };
 
                 // Static TLS local-exec: the thread pointer is the aligned end
                 // of the block, so TPOFF = (S - tls_vaddr) + A - aligned_size.
@@ -3517,6 +3625,40 @@ pub fn link_elf_objects(objects: &[&[u8]]) -> Result<Vec<u8>, ToolchainError> {
 
                 let got_address = if kind == 26 {
                     Some(got_base_address.ok_or(ToolchainError::InvalidElfObject)?)
+                } else if matches!(kind, 19 | 20) {
+                    if tls_memsz == 0 {
+                        return Err(ToolchainError::UnsupportedRelocation);
+                    }
+                    let index = if kind == 20 {
+                        module_descriptor
+                    } else if symbol.binding == 0 {
+                        tls_descriptor_by_local
+                            .get(&(object_index, symbol_index))
+                            .copied()
+                    } else {
+                        tls_descriptor_by_name.get(&symbol.name).copied()
+                    }
+                    .ok_or(ToolchainError::InvalidElfObject)?;
+                    if kind == 19 {
+                        let tls_end = tls_vaddr
+                            .checked_add(tls_memsz as u64)
+                            .ok_or(ToolchainError::OutOfBounds)?;
+                        if symbol_value < tls_vaddr || symbol_value > tls_end {
+                            return Err(ToolchainError::InvalidElfObject);
+                        }
+                        // The offset word counts from the start of the TLS
+                        // block, which is what __tls_get_addr adds to.
+                        let offset = symbol_value - tls_vaddr;
+                        let word = tls_descriptors[index].data_offset;
+                        let slot = data
+                            .get_mut(
+                                word.checked_add(8).ok_or(ToolchainError::OutOfBounds)?
+                                    ..word.checked_add(16).ok_or(ToolchainError::OutOfBounds)?,
+                            )
+                            .ok_or(ToolchainError::OutOfBounds)?;
+                        slot.copy_from_slice(&offset.to_le_bytes());
+                    }
+                    Some(tls_descriptors[index].address)
                 } else if matches!(kind, 9 | 22 | 41 | 42) {
                     let tpoff = kind == 22;
                     let index = if symbol.binding == 0 {
@@ -3734,6 +3876,33 @@ fn apply_elf_relocation(
                 .get_mut(offset..offset + 4)
                 .ok_or(ToolchainError::OutOfBounds)?;
             slot.copy_from_slice(&value.to_le_bytes());
+        }
+        // R_X86_64_DTPMOD32/DTPMOD64: static linking resolves the one
+        // module as id 0, so both fields are zero.
+        16 | 17 => {
+            let width = if kind == 16 { 4 } else { 8 };
+            let slot = buffer
+                .get_mut(offset..offset + width)
+                .ok_or(ToolchainError::OutOfBounds)?;
+            slot.fill(0);
+        }
+        // R_X86_64_DTPOFF32/DTPOFF64: S + A, where the caller passes the
+        // offset from the TLS block start instead of the absolute address.
+        21 | 38 => {
+            let value = (symbol as i64).wrapping_add(addend);
+            if kind == 21 {
+                let value = i32::try_from(value)
+                    .map_err(|_| ToolchainError::RelocationOverflow)?;
+                let slot = buffer
+                    .get_mut(offset..offset + 4)
+                    .ok_or(ToolchainError::OutOfBounds)?;
+                slot.copy_from_slice(&value.to_le_bytes());
+            } else {
+                let slot = buffer
+                    .get_mut(offset..offset + 8)
+                    .ok_or(ToolchainError::OutOfBounds)?;
+                slot.copy_from_slice(&(value as u64).to_le_bytes());
+            }
         }
         // R_X86_64_SIZE32/SIZE64: Z + A, where Z is the symbol size.
         32 => {
@@ -4165,6 +4334,105 @@ mod tests {
         assert_eq!(
             super::link_elf_inputs(&[b"!<arch>\ninvalid"]),
             Err(ToolchainError::InvalidElfObject)
+        );
+    }
+
+    /// Point one RELA entry of `tls_object()` at a symbol and kind. The
+    /// first entry targets `vars` (symbol 2), the second starts at 0x1b8.
+    fn set_tls_fixture_relocation(object: &mut [u8], entry: usize, symbol: u64, kind: u32) {
+        let base = 0x1a0 + entry * 24;
+        object[base + 8..base + 16]
+            .copy_from_slice(&((symbol << 32) | kind as u64).to_le_bytes());
+    }
+
+    #[test]
+    fn links_dynamic_tls_descriptor_and_dtpoff_for_tlsgd() {
+        let mut object = tls_object();
+        // lea vars@tlsgd(%rip), %rdi; ... vars@dtpoff ...
+        set_tls_fixture_relocation(&mut object, 0, 2, 19);
+        set_tls_fixture_relocation(&mut object, 1, 2, 21);
+        let executable = link_elf_object(&object).unwrap();
+        let u64_at = |offset: usize| {
+            u64::from_le_bytes(executable[offset..offset + 8].try_into().unwrap())
+        };
+        let u32_at = |offset: usize| {
+            u32::from_le_bytes(executable[offset..offset + 4].try_into().unwrap())
+        };
+
+        // No GOT slot is needed, so the 16-byte descriptor starts the data
+        // image and the TLS template follows it.
+        let data = 64 + 56;
+        let data_vaddr = u64_at(data + 16);
+        assert_eq!(data_vaddr, 0x401000);
+        assert_eq!(u64_at(data + 32), 24); // descriptor + .tdata
+        assert_eq!(u64_at(data + 40), 32); // + .tbss
+        let tls = 64 + 2 * 56;
+        assert_eq!(u64_at(tls + 8), 0x2010);
+        assert_eq!(u64_at(tls + 16), 0x401010);
+
+        // The descriptor names module 0 and offset 0: vars is the first
+        // byte of the TLS template.
+        assert_eq!(&executable[0x2000..0x2010], &[0u8; 16]);
+        // The lea displacement points at the descriptor itself.
+        assert_eq!(u32_at(0x1000) as u64, 0x1000);
+        // DTPOFF counts from the TLS block start, not the thread pointer.
+        assert_eq!(u32_at(0x1008), 0);
+    }
+
+    #[test]
+    fn shares_one_module_descriptor_for_tlsld() {
+        let mut object = tls_object();
+        set_tls_fixture_relocation(&mut object, 0, 0, 20);
+        set_tls_fixture_relocation(&mut object, 1, 0, 20);
+        let executable = link_elf_object(&object).unwrap();
+        let u64_at = |offset: usize| {
+            u64::from_le_bytes(executable[offset..offset + 8].try_into().unwrap())
+        };
+        let u32_at = |offset: usize| {
+            u32::from_le_bytes(executable[offset..offset + 4].try_into().unwrap())
+        };
+
+        // Both relocations share the single module descriptor, so the data
+        // image holds 16 bytes of descriptor and not 32.
+        let data = 64 + 56;
+        let data_vaddr = u64_at(data + 16);
+        assert_eq!(data_vaddr, 0x401000);
+        assert_eq!(u64_at(data + 32), 24);
+        assert_eq!(&executable[0x2000..0x2010], &[0u8; 16]);
+        // Each site holds descriptor + addend - its own place, so the second
+        // displacement is eight bytes smaller.
+        assert_eq!(u32_at(0x1000) as u64, 0x1000);
+        assert_eq!(u32_at(0x1008) as u64, 0xff8);
+    }
+
+    #[test]
+    fn rejects_dynamic_tls_relocations_without_a_template() {
+        // relocatable_object() has no TLS sections, so a descriptor has
+        // nothing to describe.
+        let mut tlsgd = relocatable_object();
+        set_fixture_relocation_kind(&mut tlsgd, 19);
+        assert_eq!(
+            link_elf_object(&tlsgd),
+            Err(ToolchainError::UnsupportedRelocation)
+        );
+        let mut dtpoff = relocatable_object();
+        set_fixture_relocation_kind(&mut dtpoff, 21);
+        assert_eq!(
+            link_elf_object(&dtpoff),
+            Err(ToolchainError::InvalidElfObject)
+        );
+    }
+
+    #[test]
+    fn rejects_dynamic_tls_descriptors_for_undefined_symbols() {
+        let mut object = tls_object();
+        // Mark the TLS symbol undefined; nothing else defines "vars".
+        object[0x140 + 2 * 24 + 6..0x140 + 2 * 24 + 8]
+            .copy_from_slice(&0u16.to_le_bytes());
+        set_tls_fixture_relocation(&mut object, 0, 2, 19);
+        assert_eq!(
+            link_elf_object(&object),
+            Err(ToolchainError::UndefinedSymbol)
         );
     }
 

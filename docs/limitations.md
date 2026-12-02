@@ -70,7 +70,9 @@ didukung. Status per item ada di [ROADMAP.md](../ROADMAP.md).
 ## Dynamic linking dan runtime
 
 - Tanpa lazy binding; semua `JUMP_SLOT` diselesaikan saat load.
-- Tanpa TLS untuk shared object; hanya TLS statis untuk `errno`.
+- Dynamic TLS `TLSGD`/`TLSLD` didukung untuk link statis satu modul lewat
+  `__tls_get_addr` di `libc.a`; TLS untuk shared object (DTV, `dlopen`, dan
+  deskriptor per modul) belum ada, dan `errno` tetap TLS statis.
 - Tanpa `DT_RUNPATH`, `dlmopen`, atau namespace library.
 - Libc bukan glibc: banyak fungsi POSIX lanjutan tidak tersedia (lihat
   [userspace.md](userspace.md)).

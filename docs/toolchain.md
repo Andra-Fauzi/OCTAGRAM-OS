@@ -50,11 +50,13 @@ executable statis dengan dua segmen:
 
 Relokasi yang didukung: `R_X86_64_64`, `PC32`, `PLT32`, `32`, `32S`,
 `GOTPCREL`/`GOTPCRELX`/`REX_GOTPCRELX`/`GOTPC32` (slot GOT writable per simbol),
-TLS local-exec `TPOFF32`/`TPOFF64`, serta initial-exec `GOTTPOFF` (slot berisi
+TLS local-exec `TPOFF32`/`TPOFF64`, initial-exec `GOTTPOFF` (slot berisi
 `S - TP`; template `PT_TLS`, thread pointer di aligned end blok sesuai
-`user/runtime.c`). Definisi global kuat ganda, simbol
-kuat undefined, COMMON, PLT dinamis, dynamic TLS (`TLSGD`/`TLSLD`/`GOTTPOFF`),
-dan arsip gagal dengan error spesifik: arsip `.a` justru didukung lewat
+`user/runtime.c`), serta dynamic TLS `TLSGD`/`TLSLD` (`DTPMOD32`/`DTPMOD64`
+selalu 0, `DTPOFF32`/`DTPOFF64` = `S + A - template`; deskriptor dua kata
+berisi module id 0 dan offset dari awal blok TLS, dipakai `__tls_get_addr`
+di `user/runtime.c`). Definisi global kuat ganda, simbol kuat undefined, dan
+COMMON gagal dengan error spesifik: arsip `.a` justru didukung lewat
 `link_elf_inputs` (ekstraksi lazy per member). Relokasi lain gagal dengan
 `UnsupportedRelocation` alih-alih menghasilkan binary rusak. Simbol undefined
 non-weak dianggap error (`UndefinedSymbol`), common symbol ditolak
@@ -62,13 +64,18 @@ non-weak dianggap error (`UndefinedSymbol`), common symbol ditolak
 (`NoEntryPoint` bila tidak ada). `.bss` ditempatkan setelah data dengan
 `p_memsz` lebih besar dari `p_filesz`.
 
-Batasan yang masih ada: PLT dinamis dan dynamic TLS (`TLSGD`/`TLSLD`) belum ada;
-`TPOFF`/`GOTTPOFF` hanya berlaku di dalam satu executable statis, dan program
-hasil `ld` native belum otomatis menyertakan bootstrap TLS `crt0`/runtime.
+Batasan yang masih ada: PLT dinamis belum ada (semua `PLT32` diselesaikan
+langsung), dynamic TLS hanya untuk satu modul statis (tanpa DTV, `dlopen`, atau
+TLS di shared object), `TPOFF`/`GOTTPOFF` hanya berlaku di dalam satu executable
+statis, dan program hasil `ld` native belum otomatis menyertakan bootstrap TLS
+`crt0`/runtime.
 
 Uji host: `cargo +nightly test ... toolchain::tests::` mencakup link objek
 `ET_REL` multi-segmen, resolusi simbol lintas objek, ekstraksi arsip, relokasi
-GOT, template TLS + `TPOFF64`, dan penolakan objek tanpa simbol `_start`.
+GOT, template TLS + `TPOFF64`, deskriptor `TLSGD`/`TLSLD` + `DTPOFF32`, dan
+penolakan objek tanpa simbol `_start`. Uji guest untuk deskriptor belum ada:
+TinyCC non-PIC tidak menghasilkan `TLSGD`/`TLSLD`, jadi dynamic TLS juga
+**host-tested only** sampai ada object GD yang ikut dibangun ke image.
 
 Setelah menulis output, `ld` mencetak `ld: entry point 0x…` dari `e_entry` ELF
 hasil link. Baris ini dipakai untuk membandingkan alamat entry dengan RIP pada

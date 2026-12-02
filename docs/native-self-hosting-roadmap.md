@@ -1062,8 +1062,10 @@ relokasi GOT, jadi status GOT adalah **host-tested only**.
 
 ### Yang masih terbuka
 
-- PLT dinamis, dynamic TLS (`TLSGD`/`TLSLD`/`GOTTPOFF`),
-  `R_X86_64_GOT32`/`GOT64` absolut, COMDAT/group sections, dan common symbol.
+- PLT dinamis, `R_X86_64_GOT32`/`GOT64` absolut, COMDAT/group sections, dan
+  common symbol.
+- Dynamic TLS hanya untuk satu modul statis; DTV, `dlopen`, dan TLS di shared
+  object belum ada.
 - Antarmuka `cc`/`as`/`ld` canonical belum disatukan; `cc`/`as` masih toolchain
   mini kernel, sedangkan `tcc` menjalankan `/bin/tcc.elf`.
 - Test QEMU untuk weak-symbol fallback, alignment, BSS, dan relocation overflow

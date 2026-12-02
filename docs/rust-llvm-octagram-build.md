@@ -452,8 +452,9 @@ ditautkan ke LLVM.
 
 Invariant yang harus dijaga saat mengubah driver atau sysroot:
 
-- objek target **tidak boleh** PIC: TLS OCTAGRAM hanya local-exec, dan objek
-  PIC akan memanggil `__tls_get_addr` yang tidak ada di libc;
+- objek target **tidak boleh** PIC: driver memilih TLS local-exec, sedangkan
+  objek PIC memakai dynamic TLS (`TLSGD`/`TLSLD`) yang hanya didukung `ld`
+  native untuk satu modul statis lewat `__tls_get_addr` di `libc.a`;
 - `errno` **harus** dilihat sebagai TLS (`OCTAGRAM_TLS_ERRNO`) agar tipe
   referensinya sama dengan `libc.a`/`libc++.a`;
 - `CMAKE_SYSTEM_NAME` tetap `Generic` (supaya `CMAKE_CROSSCOMPILING` benar),

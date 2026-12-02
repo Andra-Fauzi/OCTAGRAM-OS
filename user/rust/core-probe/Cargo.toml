@@ -1,0 +1,12 @@
+[package]
+name = "octagram-core-probe"
+version = "0.1.0"
+edition = "2021"
+
+[[bin]]
+name = "core_probe"
+path = "src/main.rs"
+
+# Detached from the parent workspace like `std-probe`: this probe is built with
+# its own `-Z build-std=core,alloc` sysroot and target directory.
+[workspace]

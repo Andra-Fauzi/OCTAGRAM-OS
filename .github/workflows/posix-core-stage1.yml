@@ -155,6 +155,11 @@ jobs:
       - name: Build dynamic userland
         run: make -C user dynamic
 
+      # kernel/src/fs/mod.rs and the linker host test embed these archives, and
+      # the QEMU `CORE-RLIB-PASS` step links them with the native ld.
+      - name: Build the Rust target sysroot and core/alloc probe
+        run: make -C user/rust core-rlibs core-probe
+
       - name: Run kernel host tests
         run: cargo "+$OCTAGRAM_RUST_TOOLCHAIN" test --manifest-path kernel/Cargo.toml --target x86_64-unknown-linux-gnu
 

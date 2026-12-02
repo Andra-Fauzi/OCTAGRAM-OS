@@ -2526,6 +2526,10 @@ const ELF_RELA_SIZE: usize = 24;
 const MAX_ELF_OBJECT_SIZE: usize = 8 * 1024 * 1024;
 const MAX_ELF_LINKED_SIZE: usize = 16 * 1024 * 1024;
 const MAX_ELF_LINKED_OBJECTS: usize = 32;
+// `rustc` emits one section per function (`.text.<mangled>`), so a real
+// `core` codegen unit has well over a hundred sections. The cap only exists to
+// reject hostile input, not to model what a compiler produces.
+const MAX_ELF_OBJECT_SECTIONS: usize = 4096;
 
 #[derive(Clone, Copy)]
 struct ElfSection {
@@ -2636,6 +2640,15 @@ pub fn link_elf_inputs(inputs: &[&[u8]]) -> Result<Vec<u8>, ToolchainError> {
     link_elf_objects(&objects)
 }
 
+/// Rust archives (`.rlib`) carry `lib.rmeta` and `lib.rmeta-link` members that
+/// hold compiler metadata, not ELF objects. `rustc` never needs them once a
+/// crate is being linked, and they define no symbols, so skip them like an
+/// archive member that contributes nothing instead of rejecting the archive
+/// that carries the target's `core`/`alloc` code.
+fn is_rust_metadata_member(name: &[u8]) -> bool {
+    name.ends_with(b".rmeta") || name.ends_with(b".rmeta-link")
+}
+
 fn parse_ar_archive(bytes: &[u8]) -> Result<Vec<Vec<u8>>, ToolchainError> {
     if bytes.len() < AR_GLOBAL_MAGIC.len() || !bytes.starts_with(AR_GLOBAL_MAGIC) {
         return Err(ToolchainError::InvalidElfObject);
@@ -2662,32 +2675,38 @@ fn parse_ar_archive(bytes: &[u8]) -> Result<Vec<Vec<u8>>, ToolchainError> {
         if name == "//" {
             long_names = Some(data);
         } else if name != "/" && name != "/SYM64/" && !name.is_empty() {
-            let object = if let Some(length) = name.strip_prefix("#1/") {
+            let (member_name, object) = if let Some(length) = name.strip_prefix("#1/") {
                 let name_length = length.parse::<usize>().map_err(|_| ToolchainError::InvalidElfObject)?;
-                data.get(name_length..).ok_or(ToolchainError::InvalidElfObject)?
+                (
+                    data.get(..name_length).ok_or(ToolchainError::InvalidElfObject)?,
+                    data.get(name_length..).ok_or(ToolchainError::InvalidElfObject)?,
+                )
             } else if let Some(position) = name.strip_prefix('/') {
                 if !position.is_empty() && position.bytes().all(|byte| byte.is_ascii_digit()) {
                     let name_offset = position.parse::<usize>().map_err(|_| ToolchainError::InvalidElfObject)?;
                     let table = long_names.ok_or(ToolchainError::InvalidElfObject)?;
                     let tail = table.get(name_offset..).ok_or(ToolchainError::InvalidElfObject)?;
-                    let _name_end = tail.windows(2).position(|pair| pair == b"/\n")
+                    let name_end = tail.windows(2).position(|pair| pair == b"/\n")
                         .or_else(|| tail.iter().position(|byte| *byte == 0))
                         .ok_or(ToolchainError::InvalidElfObject)?;
-                    data
+                    (&tail[..name_end], data)
                 } else {
-                    data
+                    // Short names keep the delimiter that ar writes after them.
+                    (name.trim_end_matches('/').as_bytes(), data)
                 }
             } else {
-                data
+                (name.trim_end_matches('/').as_bytes(), data)
             };
-            if !is_elf_object(object) || object.get(4) != Some(&2)
-                || object.get(5) != Some(&1) || elf_u16(object, 16)? != ELF_ET_REL
-            {
-                return Err(ToolchainError::InvalidElfObject);
-            }
-            members.push(object.to_vec());
-            if members.len() > MAX_ARCHIVE_MEMBERS {
-                return Err(ToolchainError::InvalidElfObject);
+            if !is_rust_metadata_member(member_name) {
+                if !is_elf_object(object) || object.get(4) != Some(&2)
+                    || object.get(5) != Some(&1) || elf_u16(object, 16)? != ELF_ET_REL
+                {
+                    return Err(ToolchainError::InvalidElfObject);
+                }
+                members.push(object.to_vec());
+                if members.len() > MAX_ARCHIVE_MEMBERS {
+                    return Err(ToolchainError::InvalidElfObject);
+                }
             }
         }
         offset = data_end;
@@ -2712,7 +2731,10 @@ fn elf_global_symbols(object: &[u8]) -> Result<(Vec<Vec<u8>>, Vec<Vec<u8>>), Too
         .map_err(|_| ToolchainError::InvalidElfObject)?;
     let entry_size = elf_u16(object, 58)? as usize;
     let section_count = elf_u16(object, 60)? as usize;
-    if entry_size != ELF_HEADER_SIZE || section_count == 0 || section_count > 96 {
+    if entry_size != ELF_HEADER_SIZE
+        || section_count == 0
+        || section_count > MAX_ELF_OBJECT_SECTIONS
+    {
         return Err(ToolchainError::InvalidElfObject);
     }
     let table_end = section_offset.checked_add(section_count.checked_mul(entry_size)
@@ -2895,7 +2917,7 @@ pub fn link_elf_objects(objects: &[&[u8]]) -> Result<Vec<u8>, ToolchainError> {
             .checked_mul(ELF_HEADER_SIZE)
             .ok_or(ToolchainError::OutOfBounds)?;
         if section_count == 0
-            || section_count > 96
+            || section_count > MAX_ELF_OBJECT_SECTIONS
             || section_entry_size != ELF_HEADER_SIZE
             || section_name_index >= section_count
             || section_offset
@@ -4593,6 +4615,30 @@ mod tests {
         assert_eq!(resolved, 0x400010);
     }
 
+    /// Rust `.rlib` archives start with `lib.rmeta`/`lib.rmeta-link`
+    /// compiler-metadata members. They are not ELF objects, so the archive
+    /// reader must skip them rather than reject the archive that also carries
+    /// the target's `core`/`alloc` code.
+    #[test]
+    fn skips_rust_metadata_members_in_rlib_archives() {
+        let mut caller = relocatable_object();
+        rename_fixture_symbol(&mut caller, 2, b"external");
+        caller[0x140 + 2 * 24 + 6..0x140 + 2 * 24 + 8]
+            .copy_from_slice(&0u16.to_le_bytes());
+        let mut provider = relocatable_object();
+        rename_fixture_symbol(&mut provider, 1, b"external");
+        provider[0x140 + 2 * 24 + 4] = 0x01;
+        let archive = archive_with_members(&[
+            ("lib.rmeta", b"rustc metadata, not an ELF object"),
+            ("lib.rmeta-link", b"rustc link metadata"),
+            ("provider.o", &provider),
+        ]);
+        let executable = super::link_elf_inputs(&[&caller, &archive]).unwrap();
+        assert_eq!(&executable[..4], b"\x7fELF");
+        let resolved = u32::from_le_bytes(executable[0x1001..0x1005].try_into().unwrap());
+        assert_eq!(resolved, 0x400010);
+    }
+
     #[test]
     fn rejects_malformed_static_archives() {
         assert_eq!(
@@ -4667,6 +4713,37 @@ mod tests {
             }
         }
         assert!(tls, "the linked program must carry a PT_TLS segment");
+    }
+
+    /// The guest links exactly these inputs for the QEMU `CORE-RLIB-PASS`
+    /// step: a no_std probe object plus the target's own `core`, `alloc` and
+    /// `compiler_builtins` archives, `crt0.o`, and `libc.a`. Running the same
+    /// link on the host catches an unreadable rlib member or an unsupported
+    /// relocation before a slow QEMU boot does.
+    #[test]
+    fn links_the_target_sysroot_rlibs_into_a_no_std_probe() {
+        let executable = super::link_elf_inputs(&[
+            include_bytes!("../../user/build/crt0.o"),
+            include_bytes!("../../user/rust/build/rust_core_probe.o"),
+            include_bytes!("../../user/rust/build/rust_core_probe_shim.o"),
+            include_bytes!("../../user/rust/build/rust-core/libcore.rlib"),
+            include_bytes!("../../user/rust/build/rust-core/liballoc.rlib"),
+            include_bytes!("../../user/rust/build/rust-core/libcompiler_builtins.rlib"),
+            include_bytes!("../../user/build/libc.a"),
+        ])
+        .expect("the guest core/alloc sysroot link must succeed on the host");
+        assert_eq!(&executable[..4], b"\x7fELF");
+        assert_eq!(executable[4], 2, "ELF64 output expected");
+        let entry = u64::from_le_bytes(executable[24..32].try_into().unwrap());
+        assert_ne!(entry, 0, "entry point must come from crt0's `_start`");
+        // The probe writes this marker only after `String::from_utf8` (liballoc)
+        // and `core::fmt` (libcore) resolved through the archives.
+        assert!(
+            executable
+                .windows(b"CORE-RLIB-PASS".len())
+                .any(|window| window == b"CORE-RLIB-PASS"),
+            "the probe marker must reach the linked image"
+        );
     }
 
     #[test]

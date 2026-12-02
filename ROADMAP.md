@@ -317,6 +317,13 @@ Milestone M0–M7 pada dokumen tersebut adalah sumber status dan acceptance gate
     [panduan port Rust/C++](docs/rust-port-guide.md)
   - [x] Object `ET_REL` hasil `rustc --emit=obj` ditautkan oleh `ld` native
     (uji host; langkah guest `RUST-NATIVE-LD-PASS` ditambahkan ke harness QEMU)
+  - [x] M4.2: sysroot `core`/`alloc` target `x86_64-unknown-octagram` dibangun
+    dengan `-Z build-std=core,alloc`, diarsipkan ke `/lib/rust-core/` di image,
+    lalu ditautkan `ld` native bersama probe `#![no_std]` (`alloc` nyata:
+    `String`, `Vec`, `core::fmt`). `ld` native melewati anggota
+    `.rmeta`/`.rmeta-link` dan menerima ribuan section per objek `rustc`; uji
+    host `links_the_target_sysroot_rlibs_into_a_no_std_probe` dan langkah QEMU
+    `CORE-RLIB-PASS` (CI runner belum dijalankan dari sesi ini)
   - [x] Executable C++ freestanding pertama (`/bin/cpp-smoke`) dibangun dengan
     `g++ -fno-exceptions -fno-rtti -nostdinc++` dan runtime C OCTAGRAM,
     ditambah guard `extern "C"` pada `stdio.h` (build host; langkah guest

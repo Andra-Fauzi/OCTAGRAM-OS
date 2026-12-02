@@ -287,6 +287,46 @@ def main() -> int:
             return 1
         print(f"TOOLCHAIN-DYN-TLS-PASS ({time.monotonic() - tls_started:.0f}s)")
 
+        # The Rust target sysroot has no host-linked executable: core, alloc and
+        # compiler_builtins were built with `-Z build-std` for
+        # x86_64-unknown-octagram and the probe is a relocatable object. Only the
+        # guest's native ld can turn them into an OCTAGRAM binary, so link and
+        # run it here rather than checking the archives on the host alone.
+        core_started = time.monotonic()
+        offset = len(serial_text())
+        core_link = (
+            "ld /lib/tcc/crt1.o /bin/core-rlib-probe.o /bin/core-rlib-probe-shim.o "
+            "/lib/rust-core/libcore.rlib /lib/rust-core/liballoc.rlib "
+            "/lib/rust-core/libcompiler_builtins.rlib /lib/tcc/libc.a "
+            "-o /bin/core-rlib-probe"
+        )
+        print(f"[smoke] running: {core_link}", flush=True)
+        send_line(monitor, core_link)
+        if not wait_for_text("ld: wrote", offset, EXEC_TIMEOUT):
+            report_failure(
+                monitor,
+                "core-rlib-link",
+                command_failure(offset, "the native ld did not link the core/alloc probe"),
+            )
+            return 1
+        offset = len(serial_text())
+        send_line(monitor, "run /bin/core-rlib-probe")
+        if not wait_for_text("CORE-RLIB-PASS", offset, EXEC_TIMEOUT):
+            report_failure(
+                monitor,
+                "core-rlib-run",
+                command_failure(offset, "the core/alloc probe did not reach its marker"),
+            )
+            return 1
+        if not wait_for_text("program exited with status 0", offset, EXEC_TIMEOUT):
+            report_failure(
+                monitor,
+                "core-rlib-exit",
+                command_failure(offset, "the core/alloc probe failed"),
+            )
+            return 1
+        print(f"TOOLCHAIN-CORE-RLIB-PASS ({time.monotonic() - core_started:.0f}s)")
+
         guest_sysroot = os.environ.get("OCTAGRAM_GUEST_SYSROOT", "/toolchain")
         # No --sysroot anywhere below: rustc derives it from dladdr() on its own
         # ELF image, and that is what the static-binary dladdr implementation

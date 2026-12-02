@@ -18,3 +18,5 @@ qemu.log
 .venv/
 __pycache__/
 *.pyc
+/user/rust/core-probe/target/
+/user/rust/core-probe/Cargo.lock

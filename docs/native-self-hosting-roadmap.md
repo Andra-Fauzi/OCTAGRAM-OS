@@ -3403,3 +3403,43 @@ ke GNU `ld` host; script binutils juga lulus build dan verifikasi ELF lokal.
 Yang belum terbukti sampai job QEMU berjalan: apakah `ld` native OCTAGRAM itu
 dapat dieksekusi di guest dan menyelesaikan link kernel di sana.
 Dokumentasi jalankan manual ada di `docs/testing.md`.
+
+## 113. M4.2 — Sysroot `core`/`alloc` target dan probe `no_std` (2 Desember 2026)
+
+Branch `feature/native-self-hosting-testing-4`.
+
+Tujuan: membuktikan bahwa arsip `core`/`alloc` yang dibangun untuk
+`x86_64-unknown-octagram` benar-benar dapat ditautkan oleh `ld` native
+OCTAGRAM, bukan hanya oleh `rust-lld` di host.
+
+- `user/rust/Makefile` menambahkan target `core-rlibs` dan `core-probe`.
+  `core-rlibs` menjalankan `cargo -Z build-std=core,alloc` untuk
+  `user/rust/core-probe` lalu menyalin `libcore`, `liballoc`, dan
+  `libcompiler_builtins` ke `user/rust/build/rust-core/`.
+- `user/rust/core-probe` adalah binary `#![no_std] #![no_main]` yang memakai
+  `String`, `Vec`, `write!` (`core::fmt`), dan allocator sendiri di atas
+  `mmap`/`munmap`. Ia dibangun sebagai satu objek `ET_REL` (`--emit=obj` dengan
+  `-C linker=true`), jadi tidak ada langkah link host yang bisa menyembunyikan
+  masalah.
+- `alloc` mewajibkan penanda ABI allocator-shim
+  (`__rust_no_alloc_shim_is_unstable_v2`) yang biasanya dibuat `rustc` saat
+  link. Karena link dilakukan di guest, `core-probe` membaca nama mangled yang
+  tepat dari objek probe dan mendefinisikannya lewat `as`
+  (`build/rust_core_probe_shim.o`), sehingga nama internal compiler tidak
+  ditulis tangan.
+- Kernel menanamkan `/bin/core-rlib-probe.o`, `/bin/core-rlib-probe-shim.o`,
+  dan `/lib/rust-core/{libcore,liballoc,libcompiler_builtins}.rlib`.
+- `ld` native (`kernel/src/toolchain.rs`) sekarang melewati anggota
+  `.rmeta`/`.rmeta-link` pada arsip Rust (metadata compiler, bukan objek ELF)
+  dan batas section per objek dinaikkan karena `rustc` mengeluarkan satu
+  section per fungsi (uji `skips_rust_metadata_members_in_rlib_archives`).
+- Uji host `links_the_target_sysroot_rlibs_into_a_no_std_probe` menautkan input
+  yang sama dengan langkah QEMU (`crt0.o`, objek probe, objek shim, tiga arsip
+  sysroot, `libc.a`), sehingga relokasi yang tidak didukung gagal cepat tanpa
+  boot QEMU.
+- Langkah guest baru: `ld ... -o /bin/core-rlib-probe` lalu
+  `run /bin/core-rlib-probe`, dengan marker `CORE-RLIB-PASS` dan
+  `program exited with status 0`; harness mencetak `TOOLCHAIN-CORE-RLIB-PASS`.
+
+Belum tercakup: `rustc`/Cargo native, `std` native, dan pemakaian `alloc`
+OCTAGRAM oleh `std` (probe memakai allocator `mmap` miliknya sendiri).

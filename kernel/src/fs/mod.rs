@@ -82,6 +82,22 @@ const TLS_DEMO_ELF: &[u8] = include_bytes!("../../../user/build/tls_demo.elf");
 const DYN_TLS_GD_OBJECT: &[u8] = include_bytes!("../../../user/build/dyn_tls_gd.o");
 const DYN_TLS_GD_LIB_OBJECT: &[u8] =
     include_bytes!("../../../user/build/dyn_tls_gd_lib.o");
+// Target sysroot built with `-Z build-std=core,alloc` for
+// `x86_64-unknown-octagram`, plus a probe emitted as a relocatable object. The
+// guest's native ld links them together, so these are the target archives and
+// not host rlibs.
+const RUST_CORE_RLIB: &[u8] =
+    include_bytes!("../../../user/rust/build/rust-core/libcore.rlib");
+const RUST_ALLOC_RLIB: &[u8] =
+    include_bytes!("../../../user/rust/build/rust-core/liballoc.rlib");
+const RUST_COMPILER_BUILTINS_RLIB: &[u8] =
+    include_bytes!("../../../user/rust/build/rust-core/libcompiler_builtins.rlib");
+const RUST_CORE_PROBE_OBJECT: &[u8] =
+    include_bytes!("../../../user/rust/build/rust_core_probe.o");
+// The allocator-shim ABI marker `alloc` requires; rustc only emits it while
+// linking, so the build generates it from the name in the probe object.
+const RUST_CORE_PROBE_SHIM_OBJECT: &[u8] =
+    include_bytes!("../../../user/rust/build/rust_core_probe_shim.o");
 const THREAD_DEMO_ELF: &[u8] = include_bytes!("../../../user/build/thread_demo.elf");
 const FB_DEMO_ELF: &[u8] = include_bytes!("../../../user/build/fb_demo.elf");
 const LDSO_ELF: &[u8] = include_bytes!("../../../user/build/ld-octagram.elf");
@@ -1027,6 +1043,7 @@ pub fn init() {
             "/bin",
             "/lib",
             "/lib/tcc",
+            "/lib/rust-core",
             "/share",
             "/share/octagram",
             "/include",
@@ -1179,6 +1196,21 @@ pub fn init() {
             &mut vfs,
             "/bin/dyn-tls-gd-lib.o",
             DYN_TLS_GD_LIB_OBJECT,
+            0o644,
+        );
+        seed_file(&mut vfs, "/bin/core-rlib-probe.o", RUST_CORE_PROBE_OBJECT, 0o644);
+        seed_file(
+            &mut vfs,
+            "/bin/core-rlib-probe-shim.o",
+            RUST_CORE_PROBE_SHIM_OBJECT,
+            0o644,
+        );
+        seed_file(&mut vfs, "/lib/rust-core/libcore.rlib", RUST_CORE_RLIB, 0o644);
+        seed_file(&mut vfs, "/lib/rust-core/liballoc.rlib", RUST_ALLOC_RLIB, 0o644);
+        seed_file(
+            &mut vfs,
+            "/lib/rust-core/libcompiler_builtins.rlib",
+            RUST_COMPILER_BUILTINS_RLIB,
             0o644,
         );
         seed_file(&mut vfs, "/bin/thread-demo", THREAD_DEMO_ELF, 0o755);

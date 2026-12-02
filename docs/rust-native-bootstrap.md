@@ -35,7 +35,9 @@ program OCTAGRAM. Host triple dan target triple adalah dua konsep berbeda.
   TinyCC, dynamic userland, dan kernel, lalu menyalin artefak hasil build.
 - Build kernel menggunakan linker script high-half
   `kernel/linker-x86_64.ld`; script ini mengatur PT_LOAD, alignment halaman,
-  request bootloader, dan BSS.
+  request bootloader, dan BSS. `FILEHDR PHDRS` menempatkan header ELF di awal
+  segmen pertama, dan CI memvalidasi layout itu pada kernel yang dibangun di
+  guest (`check_rust_octagram_elf.py --program-headers`).
 
 Karena itu, keberhasilan build userspace Rust dari host saat ini bukan bukti
 bahwa OCTAGRAM dapat menjalankan Rust compiler.

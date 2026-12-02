@@ -1149,7 +1149,7 @@ jobs:
           # The image runs this host rustc, so its own header must stay inside
           # a PT_LOAD before installation: the guest dladdr reads AT_PHDR and
           # fails with "Failed finding sysroot: dladdr failed" without it.
-          python3 tools/check_rust_octagram_elf.py --host-executable \
+          python3 tools/check_rust_octagram_elf.py --program-headers \
             build/toolchain/octagram-toolchain/bin/rustc
           # user/linker.ld requests FILEHDR/PHDRS, which LLD only honours
           # when it knows the keywords; link a probe and validate the result
@@ -1322,7 +1322,7 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
             qemu-system-x86 ovmf zstd util-linux gdisk dosfstools e2fsprogs \
-            mtools xorriso parted python3
+            mtools xorriso parted binutils python3
 
       - name: Download the bootable disk image
         uses: actions/download-artifact@v4
@@ -1451,6 +1451,40 @@ jobs:
           wait "$qemu_pid" 2>/dev/null || true
           trap - EXIT
           echo "QEMU-KERNEL-SELF-BUILD-PASS"
+
+      - name: Validate the guest-built kernel ELF layout
+        shell: bash
+        run: |
+          set -Eeuo pipefail
+          self_built_image="$RUNNER_TEMP/octagram-self-built.img"
+          test -s "$self_built_image" || {
+            echo "guest-built image missing"
+            exit 1
+          }
+          # The self-build harness copies the kernel the guest linked with its
+          # own native ld into the new image's ESP. QEMU has exited by now, so
+          # read that exact boot copy on the host and require its ELF header
+          # and program headers to stay inside a PT_LOAD: the kernel is linked
+          # with FILEHDR/PHDRS, so a regression there (a linker script edit, a
+          # different ld) fails here instead of producing a silently broken
+          # layout that only shows up when someone re-links the kernel.
+          esp_start="$(sgdisk --print "$self_built_image" |
+            awk '$1 == 1 && $2 ~ /^[0-9]+$/ { print $2; exit }')"
+          test -n "$esp_start" || {
+            echo "no ESP partition in the guest-built image"
+            exit 1
+          }
+          kernel_copy="$RUNNER_TEMP/octagram-self-built-kernel.elf"
+          # mtools reads the FAT filesystem at an offset inside the disk
+          # image, so no loop device or root mount is needed here.
+          mcopy -o -i "$self_built_image@@$((esp_start * 512))" \
+            ::/boot/kernel "$kernel_copy"
+          test -s "$kernel_copy" || {
+            echo "guest-built kernel missing from the image ESP"
+            exit 1
+          }
+          python3 tools/check_rust_octagram_elf.py --program-headers "$kernel_copy"
+          echo "QEMU-GUEST-BUILT-KERNEL-LAYOUT-PASS"
 
       - name: Boot the kernel image built by the guest
         shell: bash

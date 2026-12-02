@@ -9,7 +9,11 @@ ENTRY(kmain)
 /* process. */
 PHDRS
 {
-    text    PT_LOAD;
+    /* FILEHDR/PHDRS put the ELF header and program headers inside the first
+       loadable segment. Without them the headers belong to no segment, the
+       bootloader reports AT_PHDR as 0, and the guest-built kernel fails the
+       RUST-OCTAGRAM-PHDRS layout check the same way a static dladdr does. */
+    text    PT_LOAD FILEHDR PHDRS;
     rodata  PT_LOAD;
     data    PT_LOAD;
 }
@@ -21,6 +25,11 @@ SECTIONS
     /* Any address in this region will do, but often 0xffffffff80000000 is chosen as */
     /* that is the beginning of the region. */
     . = 0xffffffff80000000;
+    /* The headers occupy the start of the first segment, so the sections
+       begin after them instead of pulling that segment below the higher
+       half, where Limine refuses to load a kernel. */
+    . += SIZEOF_HEADERS;
+    . = ALIGN(CONSTANT(MAXPAGESIZE));
 
     .text : {
         *(.text .text.*)

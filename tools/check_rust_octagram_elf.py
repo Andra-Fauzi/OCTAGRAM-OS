@@ -1,5 +1,14 @@
 #!/usr/bin/env python3
-"""Validate the experimental OCTAGRAM Rust guest ELF before embedding it."""
+"""Validate the experimental OCTAGRAM Rust guest ELF before embedding it.
+
+usage: check_rust_octagram_elf.py [ELF]
+       check_rust_octagram_elf.py --program-headers ELF
+
+The default mode checks the freestanding ABI contract (entry symbol,
+undefined symbols, header placement). ``--program-headers`` checks only that
+the ELF header and program headers live inside a PT_LOAD, which is what the
+host rustc the image runs and the kernel the guest links both need.
+"""
 
 from __future__ import annotations
 
@@ -79,14 +88,16 @@ def validate_program_headers(path: Path) -> None:
     )
 
 
-def validate_host_executable(path: Path) -> tuple[int, str]:
-    """Check a host executable that the guest image installs and runs.
+def validate_header_layout(path: Path) -> tuple[int, str]:
+    """Require the ELF header and program headers to live inside a PT_LOAD.
 
-    rustc in the image is built for the host (x86_64-linux-gnu), not for the
-    freestanding target, so it is dynamically linked and its header type is
-    EXEC or DYN. The one property the guest loader still needs is the one
-    dladdr reads: the ELF header and program headers must be mapped by a
-    PT_LOAD so auxv reports a non-zero AT_PHDR.
+    The loader can only report AT_PHDR when the ELF header and program
+    headers belong to a loadable segment, and dladdr describes a running image
+    through that address. This holds for every ELF the image runs or builds:
+    the static guest programs, the host rustc the guest executes (EXEC or DYN),
+    and the kernel the guest links with its native ld (whose entry symbol is
+    kmain and which therefore has no freestanding _start to compare), so the
+    entry and undefined-symbol checks belong to validate_elf instead.
     """
     if not path.is_file():
         raise ValidationError(f"ELF does not exist: {path}")
@@ -96,7 +107,7 @@ def validate_host_executable(path: Path) -> tuple[int, str]:
         if required not in header:
             raise ValidationError(f"ELF header is missing expected field: {required}")
     if not re.search(r"(?m)^\s*Type:\s*(EXEC|DYN)\b", header):
-        raise ValidationError("ELF is neither a host executable nor a shared object")
+        raise ValidationError("ELF is neither an executable nor a shared object")
     validate_program_headers(path)
 
     digest = hashlib.sha256(path.read_bytes()).hexdigest()
@@ -146,19 +157,19 @@ def validate_elf(path: Path) -> tuple[int, str]:
 
 def main(argv: list[str] | None = None) -> int:
     arguments = list(sys.argv[1:] if argv is None else argv)
-    host_executable = False
-    if arguments and arguments[0] == "--host-executable":
-        host_executable = True
+    program_headers_only = False
+    if arguments and arguments[0] == "--program-headers":
+        program_headers_only = True
         arguments = arguments[1:]
     if len(arguments) > 1:
         print(
-            "usage: check_rust_octagram_elf.py [--host-executable] [ELF]",
+            "usage: check_rust_octagram_elf.py [--program-headers] [ELF]",
             file=sys.stderr,
         )
         return 2
     path = Path(arguments[0]) if arguments else DEFAULT_ELF
-    validate = validate_host_executable if host_executable else validate_elf
-    label = "RUST-OCTAGRAM-HOST-ELF" if host_executable else "RUST-OCTAGRAM-ELF"
+    validate = validate_header_layout if program_headers_only else validate_elf
+    label = "RUST-OCTAGRAM-PHDRS" if program_headers_only else "RUST-OCTAGRAM-ELF"
     try:
         size, digest = validate(path)
     except ValidationError as error:

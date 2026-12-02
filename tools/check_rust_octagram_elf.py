@@ -45,6 +45,40 @@ def validate_undefined_symbols(undefined_output: str) -> None:
         raise ValidationError("ELF contains a non-optional undefined symbol: " + line.strip())
 
 
+def validate_program_headers(path: Path) -> None:
+    """Reject ELFs whose headers are outside every PT_LOAD.
+
+    The loader can only report AT_PHDR when the ELF header and program headers
+    are part of a loadable segment. dladdr uses that address to describe a
+    static program, so an ELF without it makes every static rustc session fail
+    with \"Failed finding sysroot: dladdr failed\".
+    """
+    header = output("readelf", "-h", str(path))
+    start_match = re.search(r"(?m)^\s*Start of program headers:\s*(\d+)\s", header)
+    size_match = re.search(r"(?m)^\s*Size of program headers:\s*(\d+)\s", header)
+    count_match = re.search(r"(?m)^\s*Number of program headers:\s*(\d+)\s", header)
+    if start_match is None or size_match is None or count_match is None:
+        raise ValidationError("ELF header does not contain the program header layout")
+    start = int(start_match.group(1))
+    headers_end = start + int(size_match.group(1)) * int(count_match.group(1))
+
+    # -W keeps each program header on one line; readelf otherwise wraps the
+    # column layout and the continuation line loses the LOAD fields.
+    layout = output("readelf", "-lW", str(path))
+    for line in layout.splitlines():
+        fields = line.split()
+        if len(fields) < 5 or fields[0] != "LOAD":
+            continue
+        offset = int(fields[1], 16)
+        file_size = int(fields[4], 16)
+        if offset <= start and headers_end <= offset + file_size:
+            return
+    raise ValidationError(
+        "the ELF header and program headers are not inside a PT_LOAD; "
+        "AT_PHDR would be 0 and a static dladdr cannot name the executable"
+    )
+
+
 def validate_elf(path: Path) -> tuple[int, str]:
     if not path.is_file():
         raise ValidationError(f"ELF does not exist: {path}")
@@ -64,6 +98,7 @@ def validate_elf(path: Path) -> tuple[int, str]:
         raise ValidationError("ELF has no PT_LOAD segment")
     if re.search(r"(?m)^\s*INTERP\s", program_headers):
         raise ValidationError("freestanding guest unexpectedly requests a dynamic interpreter")
+    validate_program_headers(path)
 
     undefined = output("nm", "-u", str(path))
     validate_undefined_symbols(undefined)

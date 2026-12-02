@@ -3,7 +3,13 @@ ENTRY(_start)
 
 PHDRS
 {
-    text PT_LOAD FLAGS(5);
+    /* FILEHDR/PHDRS place the ELF header and program headers inside the
+       first loadable segment. The loader reports the headers' runtime address
+       as AT_PHDR, and dladdr needs it to describe a static program; without
+       the keywords the headers belong to no segment, AT_PHDR is 0, and a
+       static rustc cannot derive its default sysroot. LLD allocates the
+       headers into a PT_LOAD only when the script names them this way. */
+    text PT_LOAD FILEHDR PHDRS FLAGS(5);
     data PT_LOAD FLAGS(6);
     tls PT_TLS FLAGS(4);
 }

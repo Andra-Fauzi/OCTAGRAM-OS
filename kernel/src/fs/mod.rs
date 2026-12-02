@@ -77,6 +77,11 @@ const SYSCALL_COMPAT_DEMO_ELF: &[u8] =
     include_bytes!("../../../user/build/syscall_compat_demo.elf");
 const MMAP_DEMO_ELF: &[u8] = include_bytes!("../../../user/build/mmap_demo.elf");
 const TLS_DEMO_ELF: &[u8] = include_bytes!("../../../user/build/tls_demo.elf");
+// Unlinked on purpose: the guest's native ld links these with crt1/libc.a so
+// the global-dynamic TLS relocations gcc emits are resolved inside OCTAGRAM.
+const DYN_TLS_GD_OBJECT: &[u8] = include_bytes!("../../../user/build/dyn_tls_gd.o");
+const DYN_TLS_GD_LIB_OBJECT: &[u8] =
+    include_bytes!("../../../user/build/dyn_tls_gd_lib.o");
 const THREAD_DEMO_ELF: &[u8] = include_bytes!("../../../user/build/thread_demo.elf");
 const FB_DEMO_ELF: &[u8] = include_bytes!("../../../user/build/fb_demo.elf");
 const LDSO_ELF: &[u8] = include_bytes!("../../../user/build/ld-octagram.elf");
@@ -1169,6 +1174,13 @@ pub fn init() {
         );
         seed_file(&mut vfs, "/bin/mmap-demo", MMAP_DEMO_ELF, 0o755);
         seed_file(&mut vfs, "/bin/tls-demo", TLS_DEMO_ELF, 0o755);
+        seed_file(&mut vfs, "/bin/dyn-tls-gd.o", DYN_TLS_GD_OBJECT, 0o644);
+        seed_file(
+            &mut vfs,
+            "/bin/dyn-tls-gd-lib.o",
+            DYN_TLS_GD_LIB_OBJECT,
+            0o644,
+        );
         seed_file(&mut vfs, "/bin/thread-demo", THREAD_DEMO_ELF, 0o755);
         seed_file(&mut vfs, "/bin/fb-demo", FB_DEMO_ELF, 0o755);
         seed_file(&mut vfs, "/bin/fb_demo", FB_DEMO_ELF, 0o755);

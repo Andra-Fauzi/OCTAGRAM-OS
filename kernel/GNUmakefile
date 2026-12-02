@@ -42,6 +42,7 @@ all:
 	$(MAKE) -C ../user build/syscall_compat_demo.elf
 	$(MAKE) -C ../user build/mmap_demo.elf
 	$(MAKE) -C ../user build/tls_demo.elf
+	$(MAKE) -C ../user build/dyn_tls_gd.o build/dyn_tls_gd_lib.o
 	$(MAKE) -C ../user build/thread_demo.elf
 	$(MAKE) -C ../user dynamic
 	RUSTFLAGS="-C relocation-model=static" cargo build --target $(RUST_TARGET) --profile $(RUST_PROFILE)

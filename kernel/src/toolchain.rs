@@ -4379,6 +4379,48 @@ mod tests {
         assert_eq!(u32_at(0x1008), 0);
     }
 
+    /// The guest links exactly these inputs for the QEMU dynamic-TLS test, so
+    /// run the same link on the host: it catches an unsupported relocation in
+    /// the real objects or libc before a slow QEMU boot does.
+    #[test]
+    fn links_the_real_global_dynamic_tls_program() {
+        let executable = super::link_elf_inputs(&[
+            include_bytes!("../../user/build/dyn_tls_gd.o"),
+            include_bytes!("../../user/build/dyn_tls_gd_lib.o"),
+            include_bytes!("../../user/build/libc.a"),
+        ])
+        .expect("the guest dynamic-TLS link must succeed on the host");
+        assert_eq!(&executable[..4], b"\x7fELF");
+        // The TLS template must reach the executable: the descriptor is only
+        // meaningful when `global_dynamic_value` has a PT_TLS segment.
+        let headers = u16::from_le_bytes([executable[56], executable[57]]);
+        let mut tls = false;
+        for index in 0..headers as usize {
+            let base = 64 + index * 56;
+            if u32::from_le_bytes(executable[base..base + 4].try_into().unwrap()) == 7 {
+                tls = true;
+            }
+        }
+        assert!(tls, "the linked program must carry a PT_TLS segment");
+    }
+
+    #[test]
+    fn uses_the_gcc_addend_for_the_tls_descriptor() {
+        // gcc emits `- 4` for the TLSGD site of `lea foo@tlsgd(%rip), %rdi`,
+        // so the displacement has to land four bytes before the descriptor.
+        let mut object = tls_object();
+        object[0x1a0 + 16..0x1a0 + 24].copy_from_slice(&(-4i64).to_le_bytes());
+        // Drop the fixture's GOTTPOFF entry so the descriptor starts the
+        // data image and the expected displacement is unambiguous.
+        set_tls_fixture_relocation(&mut object, 0, 2, 19);
+        set_tls_fixture_relocation(&mut object, 1, 2, 21);
+        let executable = link_elf_object(&object).unwrap();
+        let displacement = i32::from_le_bytes(
+            executable[0x1000..0x1004].try_into().unwrap(),
+        );
+        assert_eq!(displacement, 0xffc);
+    }
+
     #[test]
     fn shares_one_module_descriptor_for_tlsld() {
         let mut object = tls_object();

@@ -260,10 +260,13 @@ LIBCXX_FS_SMOKE := build/libcxx_fs_smoke.elf
 OCTAGRAM_CARGO := build/octagram-cargo.elf
 LIBCXX_CONTAINER_SMOKE := build/libcxx_container_smoke.elf
 LIBCXX_FORMAT_SMOKE := build/libcxx_format_smoke.elf
+# Global-dynamic TLS object: gcc emits it, and only the guest's native ld can
+# turn its TLSGD/DTPOFF relocations into an OCTAGRAM executable.
+DYN_TLS_GD_OBJECT := build/dyn_tls_gd.o build/dyn_tls_gd_lib.o
 
 # Keep this aggregate rule after every prerequisite variable assignment: GNU Make
 # expands prerequisite lists immediately when parsing the rule.
-all: $(BINARIES) $(CPP_SMOKE) $(LIBCXX_SMOKE) $(LIBCXX_STRING_SMOKE) $(LIBCXX_IOSTREAM_SMOKE) $(LIBCXX_THREAD_SMOKE) $(LIBCXX_FS_SMOKE) $(LIBCXX_CONTAINER_SMOKE) $(LIBCXX_FORMAT_SMOKE) $(OCTAGRAM_CARGO) $(TCC_ELF) $(TCC_LIBTCC1) $(TCC_LIBC) $(LDSO_ELF) $(DYNAMIC_DEMO) $(COPY_DEMO) $(VERSIONED_DEMO) $(DLOPEN_DEMO) $(ASLR_DEMO)
+all: $(BINARIES) $(CPP_SMOKE) $(LIBCXX_SMOKE) $(LIBCXX_STRING_SMOKE) $(LIBCXX_IOSTREAM_SMOKE) $(LIBCXX_THREAD_SMOKE) $(LIBCXX_FS_SMOKE) $(LIBCXX_CONTAINER_SMOKE) $(LIBCXX_FORMAT_SMOKE) $(OCTAGRAM_CARGO) $(TCC_ELF) $(TCC_LIBTCC1) $(TCC_LIBC) $(LDSO_ELF) $(DYNAMIC_DEMO) $(COPY_DEMO) $(VERSIONED_DEMO) $(DLOPEN_DEMO) $(ASLR_DEMO) $(DYN_TLS_GD_OBJECT)
 
 # Only the translation units that back the features exercised by the guest
 # probe are compiled so far. std::iostream (locale/ios/fstream), std::thread,
@@ -513,6 +516,17 @@ build/aslr_demo.o: examples/aslr_demo.c $(HEADERS) | build
 
 build/tls_demo.o: examples/tls_demo.c $(HEADERS) | build
 	$(CC) $(CFLAGS) -ftls-model=local-exec -c -o $@ $<
+
+# Leave these objects unlinked on purpose: only the guest's native ld can turn
+# global-dynamic TLS relocations into an OCTAGRAM executable, so the QEMU harness
+# links them with libc.a and runs the result. -fPIC after -fno-pic in CFLAGS is
+# what makes gcc use the GD model at all; the program brings its own _start, so
+# the link needs no crt0 or linker-script symbols.
+build/dyn_tls_gd.o: examples/dyn_tls_gd.c $(HEADERS) | build
+	$(CC) $(CFLAGS) -fPIC -ftls-model=global-dynamic -c -o $@ $<
+
+build/dyn_tls_gd_lib.o: examples/dyn_tls_gd_lib.c $(HEADERS) | build
+	$(CC) $(CFLAGS) -fPIC -ftls-model=global-dynamic -c -o $@ $<
 
 $(DYNAMIC_DEMO): build/dynamic_demo.o build/crt0.pic.o $(SHARED_LIBC) $(DYNAMIC_LIBRARY)
 	$(LD) -m elf_x86_64 -pie --hash-style=gnu -z now \

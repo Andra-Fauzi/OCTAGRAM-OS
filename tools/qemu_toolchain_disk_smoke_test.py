@@ -248,6 +248,45 @@ def main() -> int:
         return 1
 
     try:
+        # Dynamic TLS has no host-built executable: gcc emits the TLSGD/DTPOFF
+        # object at build time (with the real `- 4` addend), and only the
+        # guest's native ld can turn it into an OCTAGRAM binary. Link it on the
+        # guest with the staged libc.a, then run it so the descriptor and
+        # __tls_get_addr are exercised together, not just inspected. The object
+        # brings its own _start, so the link needs no crt0/linker-script symbols.
+        tls_started = time.monotonic()
+        offset = len(serial_text())
+        tls_link = (
+            "ld /bin/dyn-tls-gd.o /bin/dyn-tls-gd-lib.o "
+            "/lib/tcc/libc.a -o /bin/dyn-tls-gd"
+        )
+        print(f"[smoke] running: {tls_link}", flush=True)
+        send_line(monitor, tls_link)
+        if not wait_for_text("ld: wrote", offset, EXEC_TIMEOUT):
+            report_failure(
+                monitor,
+                "dyn-tls-link",
+                command_failure(offset, "the native ld did not link the TLS program"),
+            )
+            return 1
+        offset = len(serial_text())
+        send_line(monitor, "run /bin/dyn-tls-gd")
+        if not wait_for_text("dynamic TLS initialized", offset, EXEC_TIMEOUT):
+            report_failure(
+                monitor,
+                "dyn-tls-run",
+                command_failure(offset, "the global-dynamic TLS program did not start"),
+            )
+            return 1
+        if not wait_for_text("program exited with status 0", offset, EXEC_TIMEOUT):
+            report_failure(
+                monitor,
+                "dyn-tls-exit",
+                command_failure(offset, "the global-dynamic TLS program failed"),
+            )
+            return 1
+        print(f"TOOLCHAIN-DYN-TLS-PASS ({time.monotonic() - tls_started:.0f}s)")
+
         guest_sysroot = os.environ.get("OCTAGRAM_GUEST_SYSROOT", "/toolchain")
         # No --sysroot anywhere below: rustc derives it from dladdr() on its own
         # ELF image, and that is what the static-binary dladdr implementation

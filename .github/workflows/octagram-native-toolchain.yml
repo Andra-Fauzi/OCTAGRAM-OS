@@ -61,6 +61,8 @@ on:
       - "tools/octagram-rust-linker.sh"
       - "tools/octagram_llvm_config.py"
       - "tools/check_octagram_llvm_ci.py"
+      - "tools/check_rust_octagram_elf.py"
+      - "tools/check_lld_filehdr_phdrs.sh"
       - "tools/build_octagram_toolchain.sh"
       - "tools/build_binutils_ld_octagram.sh"
       - "tools/stage_octagram_toolchain.sh"
@@ -113,6 +115,8 @@ on:
       - "tools/bootstrap_rustc_octagram.sh"
       - "tools/octagram_llvm_config.py"
       - "tools/check_octagram_llvm_ci.py"
+      - "tools/check_rust_octagram_elf.py"
+      - "tools/check_lld_filehdr_phdrs.sh"
       - "tools/build_octagram_toolchain.sh"
       - "tools/build_binutils_ld_octagram.sh"
       - "tools/stage_octagram_toolchain.sh"
@@ -214,6 +218,9 @@ jobs:
           bash -n tools/build_binutils_ld_octagram.sh
           bash tools/build_binutils_ld_octagram.sh --help >/dev/null
           echo "PASS bash -n + --help: tools/build_binutils_ld_octagram.sh"
+          python3 -m py_compile tools/check_rust_octagram_elf.py
+          sh -n tools/check_lld_filehdr_phdrs.sh
+          echo "PASS py_compile + sh -n: ELF header and lld checks"
           python3 -m py_compile tools/patch_rust_llvm_octagram.py
           python3 -m py_compile tools/qemu_toolchain_disk_smoke_test.py
           python3 -m py_compile tools/qemu_root_selection_test.py
@@ -1134,6 +1141,20 @@ jobs:
 
       - name: Build Limine bootloader
         run: make limine/limine
+
+      - name: Check the host rustc ELF and LLD header placement before packing
+        shell: bash
+        run: |
+          set -Eeuo pipefail
+          # The image runs this host rustc, so its own header must stay inside
+          # a PT_LOAD before installation: the guest dladdr reads AT_PHDR and
+          # fails with "Failed finding sysroot: dladdr failed" without it.
+          python3 tools/check_rust_octagram_elf.py --host-executable \
+            build/toolchain/octagram-toolchain/bin/rustc
+          # user/linker.ld requests FILEHDR/PHDRS, which LLD only honours
+          # when it knows the keywords; link a probe and validate the result
+          # instead of trusting the script text alone.
+          bash tools/check_lld_filehdr_phdrs.sh
 
       - name: Create and install the toolchain disk image
         shell: bash

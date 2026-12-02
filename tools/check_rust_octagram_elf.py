@@ -79,6 +79,30 @@ def validate_program_headers(path: Path) -> None:
     )
 
 
+def validate_host_executable(path: Path) -> tuple[int, str]:
+    """Check a host executable that the guest image installs and runs.
+
+    rustc in the image is built for the host (x86_64-linux-gnu), not for the
+    freestanding target, so it is dynamically linked and its header type is
+    EXEC or DYN. The one property the guest loader still needs is the one
+    dladdr reads: the ELF header and program headers must be mapped by a
+    PT_LOAD so auxv reports a non-zero AT_PHDR.
+    """
+    if not path.is_file():
+        raise ValidationError(f"ELF does not exist: {path}")
+
+    header = output("readelf", "-h", str(path))
+    for required in ("ELF64", "Advanced Micro Devices X86-64"):
+        if required not in header:
+            raise ValidationError(f"ELF header is missing expected field: {required}")
+    if not re.search(r"(?m)^\s*Type:\s*(EXEC|DYN)\b", header):
+        raise ValidationError("ELF is neither a host executable nor a shared object")
+    validate_program_headers(path)
+
+    digest = hashlib.sha256(path.read_bytes()).hexdigest()
+    return path.stat().st_size, digest
+
+
 def validate_elf(path: Path) -> tuple[int, str]:
     if not path.is_file():
         raise ValidationError(f"ELF does not exist: {path}")
@@ -121,18 +145,27 @@ def validate_elf(path: Path) -> tuple[int, str]:
 
 
 def main(argv: list[str] | None = None) -> int:
-    arguments = sys.argv[1:] if argv is None else argv
+    arguments = list(sys.argv[1:] if argv is None else argv)
+    host_executable = False
+    if arguments and arguments[0] == "--host-executable":
+        host_executable = True
+        arguments = arguments[1:]
     if len(arguments) > 1:
-        print("usage: check_rust_octagram_elf.py [ELF]", file=sys.stderr)
+        print(
+            "usage: check_rust_octagram_elf.py [--host-executable] [ELF]",
+            file=sys.stderr,
+        )
         return 2
     path = Path(arguments[0]) if arguments else DEFAULT_ELF
+    validate = validate_host_executable if host_executable else validate_elf
+    label = "RUST-OCTAGRAM-HOST-ELF" if host_executable else "RUST-OCTAGRAM-ELF"
     try:
-        size, digest = validate_elf(path)
+        size, digest = validate(path)
     except ValidationError as error:
-        print(f"RUST-OCTAGRAM-ELF-FAIL: {error}", file=sys.stderr)
+        print(f"{label}-FAIL: {error}", file=sys.stderr)
         return 1
 
-    print(f"RUST-OCTAGRAM-ELF-PASS: {path} ({size} bytes, sha256={digest})")
+    print(f"{label}-PASS: {path} ({size} bytes, sha256={digest})")
     return 0
 
 

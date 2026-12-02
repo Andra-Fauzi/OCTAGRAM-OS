@@ -251,13 +251,13 @@ def main() -> int:
         # Dynamic TLS has no host-built executable: gcc emits the TLSGD/DTPOFF
         # object at build time (with the real `- 4` addend), and only the
         # guest's native ld can turn it into an OCTAGRAM binary. Link it on the
-        # guest with the staged libc.a, then run it so the descriptor and
-        # __tls_get_addr are exercised together, not just inspected. The object
-        # brings its own _start, so the link needs no crt0/linker-script symbols.
+        # guest with the staged crt1.o/libc.a, then run it so the descriptor,
+        # __tls_get_addr and the synthesised __init_array_* bounds are
+        # exercised together, not just inspected.
         tls_started = time.monotonic()
         offset = len(serial_text())
         tls_link = (
-            "ld /bin/dyn-tls-gd.o /bin/dyn-tls-gd-lib.o "
+            "ld /lib/tcc/crt1.o /bin/dyn-tls-gd.o /bin/dyn-tls-gd-lib.o "
             "/lib/tcc/libc.a -o /bin/dyn-tls-gd"
         )
         print(f"[smoke] running: {tls_link}", flush=True)

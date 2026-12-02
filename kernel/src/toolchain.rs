@@ -2545,6 +2545,11 @@ enum ElfPlacement {
     Bss(usize),
     /// Offset inside the static TLS template (`.tdata` + `.tbss`).
     Tls(usize),
+    /// Offset inside the collected `.init_array` image; rewritten to `Data`
+    /// once that image is appended, before symbols are resolved.
+    InitArray(usize),
+    /// Offset inside the collected `.fini_array` image.
+    FiniArray(usize),
 }
 
 pub fn is_elf_object(bytes: &[u8]) -> bool {
@@ -2832,8 +2837,11 @@ pub fn link_elf_object(object: &[u8]) -> Result<Vec<u8>, ToolchainError> {
 /// `PT_TLS` template inside the writable data segment; the runtime in
 /// `user/runtime.c` copies that template, sets the thread pointer to the
 /// aligned end of the block, and turns a descriptor into an address.
-/// Dynamic PLT construction and COMMON symbols remain rejected; static
-/// archives are handled by [`link_elf_inputs`].
+/// Constructor and destructor arrays are concatenated into one contiguous
+/// image, and the linker synthesises `__init_array_start/end` and
+/// `__fini_array_start/end` around it for crt0. Dynamic PLT construction
+/// and COMMON symbols remain rejected; static archives are handled by
+/// [`link_elf_inputs`].
 pub fn link_elf_objects(objects: &[&[u8]]) -> Result<Vec<u8>, ToolchainError> {
     if objects.is_empty() || objects.len() > MAX_ELF_LINKED_OBJECTS {
         return Err(ToolchainError::InvalidElfObject);
@@ -2860,6 +2868,10 @@ pub fn link_elf_objects(objects: &[&[u8]]) -> Result<Vec<u8>, ToolchainError> {
     let mut tls_data = Vec::new();
     let mut tls_bss_size = 0usize;
     let mut tls_alignment = 1usize;
+    let mut init_array = Vec::new();
+    let mut fini_array = Vec::new();
+    let mut init_array_offset = 0usize;
+    let mut fini_array_offset = 0usize;
 
     // Pass 1: validate each ET_REL object and lay out all allocated sections.
     for object in objects {
@@ -2889,6 +2901,34 @@ pub fn link_elf_objects(objects: &[&[u8]]) -> Result<Vec<u8>, ToolchainError> {
             || section_offset
                 .checked_add(section_table_size)
                 .is_none_or(|end| end > object.len())
+        {
+            return Err(ToolchainError::InvalidElfObject);
+        }
+
+        // Section names are needed to recognise the constructor and
+        // destructor arrays: they are ordinary alloc/write PROGBITS sections
+        // and look like `.data` otherwise.
+        let names_header = section_offset
+            .checked_add(section_name_index * ELF_HEADER_SIZE)
+            .ok_or(ToolchainError::OutOfBounds)?;
+        if elf_u32(object, names_header + 4)? != ELF_SHT_STRTAB {
+            return Err(ToolchainError::InvalidElfObject);
+        }
+        let names = ElfSection {
+            section_type: ELF_SHT_STRTAB,
+            flags: 0,
+            offset: usize::try_from(elf_u64(object, names_header + 24)?)
+                .map_err(|_| ToolchainError::InvalidElfObject)?,
+            size: usize::try_from(elf_u64(object, names_header + 32)?)
+                .map_err(|_| ToolchainError::InvalidElfObject)?,
+            link: 0,
+            info: 0,
+            alignment: 1,
+        };
+        if names
+            .offset
+            .checked_add(names.size)
+            .is_none_or(|end| end > object.len())
         {
             return Err(ToolchainError::InvalidElfObject);
         }
@@ -2961,6 +3001,46 @@ pub fn link_elf_objects(objects: &[&[u8]]) -> Result<Vec<u8>, ToolchainError> {
                 }
                 continue;
             }
+            // crt0 walks from __init_array_start to __init_array_end and
+            // calls every pointer in between, so the arrays of all objects
+            // have to be collected and concatenated, not placed wherever the
+            // object order happens to put them.
+            let name_offset = elf_u32(
+                object,
+                section_offset
+                    .checked_add(index * ELF_HEADER_SIZE)
+                    .ok_or(ToolchainError::OutOfBounds)?,
+            )? as usize;
+            let is_init_array =
+                symbol_name_is(object, names, name_offset, b".init_array");
+            let is_fini_array =
+                symbol_name_is(object, names, name_offset, b".fini_array");
+            if (is_init_array || is_fini_array)
+                && section.section_type == ELF_SHT_PROGBITS
+            {
+                let source = object
+                    .get(section.offset..section.offset + section.size)
+                    .ok_or(ToolchainError::InvalidElfObject)?;
+                if is_init_array {
+                    let start = align_up(init_array.len(), alignment)?;
+                    init_array.resize(start, 0);
+                    init_array.extend_from_slice(source);
+                    placements[index] = Some(ElfPlacement::InitArray(start));
+                } else {
+                    let start = align_up(fini_array.len(), alignment)?;
+                    fini_array.resize(start, 0);
+                    fini_array.extend_from_slice(source);
+                    placements[index] = Some(ElfPlacement::FiniArray(start));
+                }
+                if init_array
+                    .len()
+                    .checked_add(fini_array.len())
+                    .is_none_or(|size| size > MAX_ELF_LINKED_SIZE)
+                {
+                    return Err(ToolchainError::OutOfBounds);
+                }
+                continue;
+            }
             if section.section_type == ELF_SHT_NOBITS {
                 let start = align_up(
                     data.len()
@@ -3022,6 +3102,43 @@ pub fn link_elf_objects(objects: &[&[u8]]) -> Result<Vec<u8>, ToolchainError> {
 
     if text.is_empty() {
         return Err(ToolchainError::InvalidElfObject);
+    }
+
+    // Append the concatenated constructor/destructor arrays at the end of the
+    // data image and rewrite their placements to ordinary data offsets, so
+    // symbols and relocations inside them need no special case later. The
+    // data image grew, so BSS offsets (which count from the data base) move
+    // with it before any symbol is resolved.
+    if !init_array.is_empty() || !fini_array.is_empty() {
+        let data_len_before = data.len();
+        init_array_offset = align_up(data.len(), 8)?;
+        data.resize(init_array_offset, 0);
+        data.extend_from_slice(&init_array);
+        fini_array_offset = align_up(data.len(), 8)?;
+        data.resize(fini_array_offset, 0);
+        data.extend_from_slice(&fini_array);
+        let shift = data
+            .len()
+            .checked_sub(data_len_before)
+            .ok_or(ToolchainError::OutOfBounds)?;
+        for parsed in parsed_objects.iter_mut() {
+            for placement in parsed.placements.iter_mut() {
+                *placement = match *placement {
+                    Some(ElfPlacement::InitArray(start)) => {
+                        Some(ElfPlacement::Data(init_array_offset + start))
+                    }
+                    Some(ElfPlacement::FiniArray(start)) => {
+                        Some(ElfPlacement::Data(fini_array_offset + start))
+                    }
+                    other => other,
+                };
+                if let Some(ElfPlacement::Bss(start)) = placement {
+                    *start = start
+                        .checked_add(shift)
+                        .ok_or(ToolchainError::OutOfBounds)?;
+                }
+            }
+        }
     }
 
     // Pass 1b: reserve one writable GOT slot per distinct symbol referenced by
@@ -3405,6 +3522,11 @@ pub fn link_elf_objects(objects: &[&[u8]]) -> Result<Vec<u8>, ToolchainError> {
                             .checked_add(start as u64)
                             .and_then(|base| base.checked_add(relative))
                             .ok_or(ToolchainError::OutOfBounds)?,
+                        // Rewritten to `Data` when the arrays were
+                        // appended, before this pass starts.
+                        ElfPlacement::InitArray(_) | ElfPlacement::FiniArray(_) => {
+                            return Err(ToolchainError::InvalidElfObject)
+                        }
                     })
                 }
             };
@@ -3447,6 +3569,35 @@ pub fn link_elf_objects(objects: &[&[u8]]) -> Result<Vec<u8>, ToolchainError> {
             });
         }
         object_symbols.push(symbols);
+    }
+
+    // crt0 reaches main() through these bounds, which no relocatable object
+    // defines, so the linker provides them like a linker script would. An
+    // object definition wins, as with `PROVIDE`.
+    let arrays = [
+        (b"__init_array_start".as_slice(), init_array_offset),
+        (
+            b"__init_array_end".as_slice(),
+            init_array_offset
+                .checked_add(init_array.len())
+                .ok_or(ToolchainError::OutOfBounds)?,
+        ),
+        (b"__fini_array_start".as_slice(), fini_array_offset),
+        (
+            b"__fini_array_end".as_slice(),
+            fini_array_offset
+                .checked_add(fini_array.len())
+                .ok_or(ToolchainError::OutOfBounds)?,
+        ),
+    ];
+    for (name, offset) in arrays {
+        if global_symbols.contains_key(name) {
+            continue;
+        }
+        let address = data_vaddr
+            .checked_add(offset as u64)
+            .ok_or(ToolchainError::OutOfBounds)?;
+        global_symbols.insert(name.to_vec(), (address, false, 0));
     }
 
     // Fill every GOT slot with the final address of the symbol it represents and
@@ -3717,7 +3868,10 @@ pub fn link_elf_objects(objects: &[&[u8]]) -> Result<Vec<u8>, ToolchainError> {
                             )?;
                         }
                     }
-                    ElfPlacement::Bss(_) | ElfPlacement::Tls(_) => {
+                    ElfPlacement::Bss(_)
+                    | ElfPlacement::Tls(_)
+                    | ElfPlacement::InitArray(_)
+                    | ElfPlacement::FiniArray(_) => {
                         return Err(ToolchainError::InvalidElfObject)
                     }
                 }
@@ -4160,6 +4314,116 @@ mod tests {
         assert_eq!(&executable[0x2000..0x2008], b"OCTAGRAM");
     }
 
+    /// ET_REL object with `.text`, one `.init_array` entry and one
+    /// `.fini_array` entry. `marker` fills both arrays. Without
+    /// `array_bounds` the object defines the entry point `_start` and its
+    /// `.rela.init_array` stores its address; with it, `.rela.text` stores the
+    /// addresses of the undefined `__init_array_start`/`__init_array_end`
+    /// symbols that only the linker can provide.
+    fn array_object(marker: [u8; 8], array_bounds: bool) -> alloc::vec::Vec<u8> {
+        const HEADER: usize = 64;
+        const SECTION: usize = 64;
+        const COUNT: usize = 7;
+        let text_offset = 0x100;
+        let init_offset = 0x110;
+        let fini_offset = 0x118;
+        let rela_offset = 0x120;
+        let symtab_offset = 0x150;
+        let shstrtab_offset = 0x1c0;
+        // Name offsets: __init_array_start 1, __init_array_end 20, _start 37.
+        let names: &[u8] = b"\0__init_array_start\0__init_array_end\0_start\0.text\0.init_array\0.fini_array\0.rela.init_array\0.rela.text\0.shstrtab\0";
+        let mut object = alloc::vec![0u8; 0x440];
+        object[..4].copy_from_slice(b"\x7fELF");
+        object[4] = 2;
+        object[5] = 1;
+        object[6] = 1;
+        put_elf16(&mut object, 16, 1); // ET_REL
+        put_elf16(&mut object, 18, 62); // x86_64
+        put_elf32(&mut object, 20, 1);
+        put_elf64(&mut object, 40, 0x240);
+        put_elf16(&mut object, 52, HEADER as u16);
+        put_elf16(&mut object, 58, SECTION as u16);
+        put_elf16(&mut object, 60, COUNT as u16);
+        put_elf16(&mut object, 62, 6); // .shstrtab
+        object[init_offset..init_offset + 8].copy_from_slice(&marker);
+        object[fini_offset..fini_offset + 8].copy_from_slice(&marker);
+        object[shstrtab_offset..shstrtab_offset + names.len()].copy_from_slice(names);
+
+        let mut write_section = |name: u32, index: usize, section_type: u32, flags: u64, offset: usize, size: usize, link: u32, info: u32, alignment: usize, entry_size: usize| {
+            let base = 0x240 + index * SECTION;
+            put_elf32(&mut object, base, name);
+            put_elf32(&mut object, base + 4, section_type);
+            put_elf64(&mut object, base + 8, flags);
+            put_elf64(&mut object, base + 24, offset as u64);
+            put_elf64(&mut object, base + 32, size as u64);
+            put_elf32(&mut object, base + 40, link);
+            put_elf32(&mut object, base + 44, info);
+            put_elf64(&mut object, base + 48, alignment as u64);
+            put_elf64(&mut object, base + 56, entry_size as u64);
+        };
+        write_section(44, 1, 1, 0x6, text_offset, 16, 0, 0, 16, 0); // .text
+        write_section(50, 2, 1, 0x3, init_offset, 8, 0, 0, 8, 0); // .init_array
+        write_section(62, 3, 1, 0x3, fini_offset, 8, 0, 0, 8, 0); // .fini_array
+        if array_bounds {
+            write_section(91, 4, 4, 0, rela_offset, 48, 5, 1, 8, 24); // .rela.text
+        } else {
+            write_section(74, 4, 4, 0, rela_offset, 24, 5, 2, 8, 24); // .rela.init_array
+        }
+        write_section(0, 5, 2, 0, symtab_offset, 96, 6, 1, 8, 24); // .symtab
+        write_section(101, 6, 3, 0, shstrtab_offset, names.len(), 0, 0, 1, 0); // .shstrtab
+
+        let symbol = |index: usize| symtab_offset + index * 24;
+        if !array_bounds {
+            put_elf32(&mut object, symbol(1), 37); // _start
+            object[symbol(1) + 4] = 0x12; // STB_GLOBAL | STT_FUNC
+            put_elf16(&mut object, symbol(1) + 6, 1); // .text
+            put_elf64(&mut object, symbol(1) + 16, 16);
+        }
+        put_elf32(&mut object, symbol(2), 1); // __init_array_start
+        object[symbol(2) + 4] = 0x10; // STB_GLOBAL | STT_NOTYPE
+        put_elf32(&mut object, symbol(3), 20); // __init_array_end
+        object[symbol(3) + 4] = 0x10;
+
+        put_elf64(&mut object, rela_offset, 0);
+        if array_bounds {
+            put_elf64(&mut object, rela_offset + 8, (2u64 << 32) | 1);
+            put_elf64(&mut object, rela_offset + 16, 0);
+            put_elf64(&mut object, rela_offset + 24, 8);
+            put_elf64(&mut object, rela_offset + 32, (3u64 << 32) | 1);
+            put_elf64(&mut object, rela_offset + 40, 0);
+        } else {
+            put_elf64(&mut object, rela_offset + 8, (1u64 << 32) | 1);
+            put_elf64(&mut object, rela_offset + 16, 0);
+        }
+        object
+    }
+
+    #[test]
+    fn synthesises_constructor_and_destructor_array_bounds() {
+        let first = array_object([0u8; 8], false);
+        let second = array_object([0x22u8; 8], true);
+        let executable = super::link_elf_objects(&[&first, &second]).unwrap();
+        let u64_at = |offset: usize| {
+            u64::from_le_bytes(executable[offset..offset + 8].try_into().unwrap())
+        };
+        let data_header = 64 + 56;
+        let data_offset = u64_at(data_header + 8) as usize;
+        let data_vaddr = u64_at(data_header + 16);
+        assert_eq!(data_vaddr, 0x401000);
+        // Both objects' constructors are adjacent: the first entry was
+        // relocated to its text function by `.rela.init_array`, and the
+        // second object's marker follows it instead of being interleaved.
+        let data = &executable[data_offset..];
+        assert_eq!(&data[..8], &0x400000u64.to_le_bytes());
+        assert_eq!(&data[8..16], &[0x22; 8]);
+        assert_eq!(&data[16..24], &[0; 8]);
+        assert_eq!(&data[24..32], &[0x22; 8]);
+        // The second object's text follows the first object's, and it stores
+        // the bounds the linker synthesised.
+        assert_eq!(u64_at(0x1010), data_vaddr);
+        assert_eq!(u64_at(0x1018), data_vaddr + 16);
+    }
+
     /// ET_REL object with `_start` in `.text`, an 8-byte `.tdata` symbol, an
     /// 8-byte `.tbss`, and one `R_X86_64_TPOFF64` relocation against the TLS
     /// symbol.
@@ -4385,6 +4649,7 @@ mod tests {
     #[test]
     fn links_the_real_global_dynamic_tls_program() {
         let executable = super::link_elf_inputs(&[
+            include_bytes!("../../user/build/crt0.o"),
             include_bytes!("../../user/build/dyn_tls_gd.o"),
             include_bytes!("../../user/build/dyn_tls_gd_lib.o"),
             include_bytes!("../../user/build/libc.a"),

@@ -519,9 +519,8 @@ build/tls_demo.o: examples/tls_demo.c $(HEADERS) | build
 
 # Leave these objects unlinked on purpose: only the guest's native ld can turn
 # global-dynamic TLS relocations into an OCTAGRAM executable, so the QEMU harness
-# links them with libc.a and runs the result. -fPIC after -fno-pic in CFLAGS is
-# what makes gcc use the GD model at all; the program brings its own _start, so
-# the link needs no crt0 or linker-script symbols.
+# links them with crt1.o and libc.a and runs the result. -fPIC after -fno-pic in
+# CFLAGS is what makes gcc use the GD model at all.
 build/dyn_tls_gd.o: examples/dyn_tls_gd.c $(HEADERS) | build
 	$(CC) $(CFLAGS) -fPIC -ftls-model=global-dynamic -c -o $@ $<
 

@@ -109,16 +109,23 @@ $(RUST_CORE_RLIB_DIR)/liballoc.rlib $(RUST_CORE_RLIB_DIR)/libcompiler_builtins.r
 core-probe: $(RUST_CORE_PROBE_OBJECT) $(RUST_CORE_PROBE_SHIM_OBJECT)
 
 # `alloc` requires the crate that installs the global allocator to acknowledge
-# the unstable allocator-shim ABI through this marker static. rustc emits its
+# the unstable allocator-shim ABI through this marker. rustc emits its
 # definition during its own link step, which the guest never runs, so read the
 # exact (compiler-mangled) name from the probe object and define it here rather
 # than hard-coding a name that changes with rustc.
+#
+# The marker rustc emits is a one-byte no-op *function* (`ret`), not data:
+# `RawVecInner::try_allocate_in` calls it before every allocation. Defining a
+# zero byte instead makes that call execute `add %al, (%rax)`, which faults at
+# address zero on the first Vec/String allocation.
 $(RUST_CORE_PROBE_SHIM_OBJECT): $(RUST_CORE_PROBE_OBJECT)
 	shim="$$($(NM) -u $(RUST_CORE_PROBE_OBJECT) | $(SED) -n 's/^ *U \(.*__rust_no_alloc_shim_is_unstable_v2\)$$/\1/p' | head -n 1)"; \
 	test -n "$$shim" || { echo "core-probe: allocator shim symbol not found" >&2; exit 1; }; \
-	printf '.globl %s\n.type %s, @object\n.size %s, 1\n%s:\n\t.byte 0\n' \
+	printf '.globl %s\n.type %s, @function\n.size %s, 1\n%s:\n\tret\n' \
 		"$$shim" "$$shim" "$$shim" "$$shim" > build/rust_core_probe_shim.S; \
-	$(AS) --64 -o $@ build/rust_core_probe_shim.S
+	$(AS) --64 -o $@ build/rust_core_probe_shim.S; \
+	$(NM) --defined-only $@ | $(SED) -n 's/.* T \(.*__rust_no_alloc_shim_is_unstable_v2\)$$/\1/p' | grep -q . \
+		|| { echo "core-probe: allocator shim marker must be a function" >&2; exit 1; }
 
 # A relocatable object, not an executable: the guest's native ld adds crt1.o
 # and libc.a to it, so the probe keeps no dependency on a host link.

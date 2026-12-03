@@ -3427,6 +3427,13 @@ OCTAGRAM, bukan hanya oleh `rust-lld` di host.
   tepat dari objek probe dan mendefinisikannya lewat `as`
   (`build/rust_core_probe_shim.o`), sehingga nama internal compiler tidak
   ditulis tangan.
+- Penanda itu adalah **fungsi** satu byte berisi `ret`, bukan data: rustc
+  mendefinisikannya sebagai `FUNC` berukuran 1 dengan isi `ret`, dan
+  `RawVecInner::try_allocate_in` memanggilnya sebelum setiap alokasi. Bila
+  shimnya ditulis sebagai data (`.byte 0`), panggilan itu mengeksekusi
+  `add %al, (%rax)` dan fault di alamat 0 pada alokasi pertama; karena itu
+  target `core-probe` juga memverifikasi bahwa simbol hasil `as` bertipe `T`
+  (fungsi), bukan `D` (data).
 - Kernel menanamkan `/bin/core-rlib-probe.o`, `/bin/core-rlib-probe-shim.o`,
   dan `/lib/rust-core/{libcore,liballoc,libcompiler_builtins}.rlib`.
 - `ld` native (`kernel/src/toolchain.rs`) sekarang melewati anggota
@@ -3440,6 +3447,12 @@ OCTAGRAM, bukan hanya oleh `rust-lld` di host.
 - Langkah guest baru: `ld ... -o /bin/core-rlib-probe` lalu
   `run /bin/core-rlib-probe`, dengan marker `CORE-RLIB-PASS` dan
   `program exited with status 0`; harness mencetak `TOOLCHAIN-CORE-RLIB-PASS`.
+- Kegagalan QEMU yang memicu perbaikan di atas: `User page fault
+  error_code=0x4 rip=0x400c25 address=0x0`, yaitu `call` penanda shim di
+  `RawVecInner::try_allocate_in` yang mengeksekusi byte data shim
+  (`00 00` = `add %al, (%rax)`) pada alokasi `String` pertama. Alamatnya
+  membuktikannya: teks `main` di `0xc20` (lima byte `jmp`), dan penanda
+  shim tepat sesudahnya di `0xc25`.
 
 Belum tercakup: `rustc`/Cargo native, `std` native, dan pemakaian `alloc`
 OCTAGRAM oleh `std` (probe memakai allocator `mmap` miliknya sendiri).

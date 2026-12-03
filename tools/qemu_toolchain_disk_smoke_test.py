@@ -43,6 +43,18 @@ def serial_text() -> str:
 PROMPT = re.compile(r"octagram:[^\n]*\$ ")
 NONZERO_EXIT = re.compile(r"program exited with status (?!0\b)\d+")
 
+# The kernel prints this record for a user fault that it cannot fix up and
+# then terminates that process, which frees its user mappings. `gva2gpa` can
+# only translate them while they exist, so the CPU is stopped as soon as the
+# record appears: the dump then describes the instruction that faulted
+# instead of a mapping that is already gone.
+FAULT = re.compile(
+    r"User (?:page )?fault error_code=(0x[0-9a-fA-F]+) "
+    r"rip=(0x[0-9a-fA-F]+) address=(0x[0-9a-fA-F]+)"
+)
+FAULT_DUMPED = False
+MONITOR: socket.socket | None = None
+
 
 class Progress:
     """Tracks whether the guest is still writing to the serial console."""
@@ -90,6 +102,8 @@ def wait_until(
         full = serial_text()
         PROGRESS.update(len(full))
         text = full[offset:]
+        if dump_fault_instruction():
+            return False
         if check(text):
             return True
         if abort is not None:
@@ -111,7 +125,9 @@ def wait_until(
                 flush=True,
             )
             next_beat += HEARTBEAT_SECONDS
-        time.sleep(0.25)
+        # Poll quickly enough to stop the guest while the faulting process is
+        # still inside the kernel's fault report, before its pages are freed.
+        time.sleep(0.02)
 
 def wait_for_prompt(timeout: int, offset: int = 0) -> bool:
     # The kernel keeps logging (USB hotplug, ...) after the prompt, so the
@@ -202,6 +218,51 @@ def monitor_command(monitor: socket.socket, command: str) -> str:
     return ANSI.sub("", text).strip()
 
 
+def dump_fault_instruction() -> bool:
+    """Dump the instruction that faulted, through the QEMU monitor.
+
+    Returns true once a fault record has been dumped. The guest CPU is stopped
+    first so the process's user pages are still mapped while `gva2gpa` walks
+    them; when translation fails anyway, the monitor's own reply is printed
+    instead of guessing at bytes.
+    """
+    global FAULT_DUMPED
+    if FAULT_DUMPED or MONITOR is None:
+        return FAULT_DUMPED
+    match = None
+    for match in FAULT.finditer(serial_text()):
+        pass
+    if match is None:
+        return False
+    FAULT_DUMPED = True
+    error_code = int(match.group(1), 16)
+    rip = int(match.group(2), 16)
+    fault_address = int(match.group(3), 16)
+    print(
+        f"[smoke] guest fault: error_code={error_code:#x} rip={rip:#x} "
+        f"address={fault_address:#x}"
+    )
+    print("[smoke] stopping the guest to keep the faulting mappings alive", flush=True)
+    monitor_command(MONITOR, "stop")
+    for label, address, width in (("rip", rip, 16), ("address", fault_address, 8)):
+        if address == 0:
+            continue
+        reply = monitor_command(MONITOR, f"gva2gpa {address:#x}")
+        print(f"[smoke] gva2gpa {label}={address:#x}: {reply[:200]}")
+        physical = re.search(r"0x[0-9a-fA-F]+", reply)
+        if physical is None:
+            continue
+        dump = monitor_command(MONITOR, f"xp /{width}xb {physical.group(0)}")
+        print(f"[smoke] xp /{width}xb {physical.group(0)} ({label}):")
+        print(dump[:1200])
+    # Read the faulting instruction through the CPU's current address space as
+    # well: it works even when `gva2gpa` cannot walk a page-table entry.
+    virtual = monitor_command(MONITOR, f"x /16xb {rip:#x}")
+    print(f"[smoke] x /16xb {rip:#x} (virtual):")
+    print(virtual[:1200])
+    return True
+
+
 def guest_snapshot(monitor: socket.socket) -> None:
     """Print what the guest CPU is doing, to separate a hang from slow progress."""
     print("---- guest CPU snapshot (QEMU monitor) ----")
@@ -240,8 +301,10 @@ def main() -> int:
         )
         return 1
 
+    global MONITOR
     try:
-        monitor = connect_monitor()
+        MONITOR = connect_monitor()
+        monitor = MONITOR
     except RuntimeError as error:
         print(f"TOOLCHAIN-MONITOR-FAIL: {error}")
         print(serial_text()[-3000:])

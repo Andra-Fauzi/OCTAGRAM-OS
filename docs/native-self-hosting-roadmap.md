@@ -3447,6 +3447,11 @@ OCTAGRAM, bukan hanya oleh `rust-lld` di host.
 - Langkah guest baru: `ld ... -o /bin/core-rlib-probe` lalu
   `run /bin/core-rlib-probe`, dengan marker `CORE-RLIB-PASS` dan
   `program exited with status 0`; harness mencetak `TOOLCHAIN-CORE-RLIB-PASS`.
+- Harness smoke test (`tools/qemu_toolchain_disk_smoke_test.py`) menghentikan
+  guest begitu baris `User page fault` muncul, lalu membaca instruksi yang
+  fault lewat monitor (`gva2gpa` + `xp /16xb`, ditambah `x /16xb` pada alamat
+  virtual CPU sebagai cadangan). Karena proses yang fault langsung dihentikan,
+  pemetaan user-nya masih hidup saat halaman diterjemahkan.
 - Kegagalan QEMU yang memicu perbaikan di atas: `User page fault
   error_code=0x4 rip=0x400c25 address=0x0`, yaitu `call` penanda shim di
   `RawVecInner::try_allocate_in` yang mengeksekusi byte data shim

@@ -3447,6 +3447,12 @@ OCTAGRAM, bukan hanya oleh `rust-lld` di host.
 - Langkah guest baru: `ld ... -o /bin/core-rlib-probe` lalu
   `run /bin/core-rlib-probe`, dengan marker `CORE-RLIB-PASS` dan
   `program exited with status 0`; harness mencetak `TOOLCHAIN-CORE-RLIB-PASS`.
+- Log job Actions butuh autentikasi, sedangkan nama artifact terlihat di API
+  publik. Karena itu job `qemu-tests` menulis output harness ke
+  `octagram-toolchain-harness.log` dan, pada kegagalan, menerbitkan bagian
+  akhir harness + serial guest sebagai artifact bernama
+  `guest-failure-…` (`if: failure()`), sehingga kegagalan tanpa token bisa
+  membaca gate yang gagal beserta `rip`/byte instruksinya.
 - Harness smoke test (`tools/qemu_toolchain_disk_smoke_test.py`) menghentikan
   guest begitu baris `User page fault` muncul, lalu membaca instruksi yang
   fault lewat monitor (`gva2gpa` + `xp /16xb`, ditambah `x /16xb` pada alamat

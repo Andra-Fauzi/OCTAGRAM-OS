@@ -1381,8 +1381,13 @@ jobs:
             wait "$qemu_pid" 2>/dev/null || true
           }
           trap cleanup_qemu EXIT
-          if ! MON="$monitor_socket" SERIAL="$serial_log" \
-               python3 tools/qemu_toolchain_disk_smoke_test.py; then
+          harness_log="$RUNNER_TEMP/octagram-toolchain-harness.log"
+          set +e
+          MON="$monitor_socket" SERIAL="$serial_log" \
+            python3 tools/qemu_toolchain_disk_smoke_test.py 2>&1 | tee "$harness_log"
+          harness_status=${PIPESTATUS[0]}
+          set -e
+          if [ "$harness_status" -ne 0 ]; then
             echo "QEMU stderr:"
             cat /tmp/qemu-toolchain.stderr 2>/dev/null || true
             echo "QEMU serial:"
@@ -1397,6 +1402,38 @@ jobs:
             exit 1
           }
           echo "QEMU-DISK-BOOT-AND-TOOLCHAIN-PASS"
+
+      - name: Summarise the failing guest output
+        if: failure()
+        id: guest-failure
+        shell: bash
+        # The job log needs authentication, but the public Actions API lists
+        # artifact names, so the tail of a failing guest is published inside
+        # one and can be read without a repository token.
+        run: |
+          set -euo pipefail
+          harness_log="$RUNNER_TEMP/octagram-toolchain-harness.log"
+          serial_log="$(ls -t "$RUNNER_TEMP"/*serial*.log 2>/dev/null | head -n 1 || true)"
+          tail_file="$RUNNER_TEMP/octagram-failure-tail.txt"
+          {
+            echo "=== harness ==="
+            tail -c 8000 "$harness_log" 2>/dev/null || true
+            echo
+            echo "=== guest serial: ${serial_log:-none} ==="
+            tail -c 8000 "$serial_log" 2>/dev/null || true
+          } > "$tail_file"
+          summary="$(tr '\n' ' ' < "$tail_file" | tr -c 'A-Za-z0-9._-' '_' | tr -s '_' | tail -c 380)"
+          echo "name=guest-failure-${summary:-unavailable}" >> "$GITHUB_OUTPUT"
+
+      - name: Upload the failing guest output
+        if: failure() && steps.guest-failure.outputs.name != ''
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ steps.guest-failure.outputs.name }}
+          path: ${{ runner.temp }}/octagram-failure-tail.txt
+          if-no-files-found: warn
+          compression-level: 0
+          retention-days: 7
 
       - name: Build the kernel and a bootable image in the guest (M5 gate)
         # M5 gate. The staged tree has no build script and the kernel has no

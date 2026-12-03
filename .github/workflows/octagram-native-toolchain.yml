@@ -1422,7 +1422,11 @@ jobs:
             echo "=== guest serial: ${serial_log:-none} ==="
             tail -c 8000 "$serial_log" 2>/dev/null || true
           } > "$tail_file"
-          summary="$(tr '\n' ' ' < "$tail_file" | tr -c 'A-Za-z0-9._-' '_' | tr -s '_' | tail -c 380)"
+          # actions/upload-artifact rejects names over 256 characters, so the
+          # summary stops at 200: with the 'guest-failure-' prefix that is at
+          # most 214, and the previous 380-character tail failed the step with
+          # a 400 before the artifact was ever created.
+          summary="$(tr '\n' ' ' < "$tail_file" | tr -c 'A-Za-z0-9._-' '_' | tr -s '_' | tail -c 200)"
           echo "name=guest-failure-${summary:-unavailable}" >> "$GITHUB_OUTPUT"
 
       - name: Upload the failing guest output

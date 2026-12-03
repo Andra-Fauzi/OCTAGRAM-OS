@@ -9,7 +9,11 @@ import socket
 import sys
 import time
 
-MONITOR = os.environ.get("MON", "/tmp/mon-toolchain.sock")
+# Path of the QEMU monitor socket. MONITOR below holds the connected socket,
+# so the path has its own name: assigning the socket to MONITOR here would
+# shadow it (an annotated `MONITOR = None` did exactly that and made
+# connect_monitor() call socket.connect(None)).
+MONITOR_PATH = os.environ.get("MON", "/tmp/mon-toolchain.sock")
 SERIAL = os.environ.get("SERIAL", "/tmp/serial-toolchain.log")
 
 # The runner emulates the guest in software (TCG). Streaming a ~140 MiB static
@@ -167,7 +171,7 @@ def connect_monitor() -> socket.socket:
     deadline = time.monotonic() + 30
     while time.monotonic() < deadline:
         try:
-            monitor.connect(MONITOR)
+            monitor.connect(MONITOR_PATH)
             try:
                 monitor.recv(4096)
             except OSError:
@@ -175,7 +179,7 @@ def connect_monitor() -> socket.socket:
             return monitor
         except OSError:
             time.sleep(0.25)
-    raise RuntimeError(f"cannot connect to QEMU monitor: {MONITOR}")
+    raise RuntimeError(f"cannot connect to QEMU monitor: {MONITOR_PATH}")
 
 
 def send_line(monitor: socket.socket, command: str) -> None:

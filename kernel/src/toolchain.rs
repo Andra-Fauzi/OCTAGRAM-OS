@@ -636,14 +636,23 @@ pub fn link(object: &[u8]) -> Result<Vec<u8>, ToolchainError> {
     put_u16(&mut executable, 54, PROGRAM_HEADER_SIZE as u16);
     put_u16(&mut executable, 56, 1);
 
+    // The ELF header and this program header table must belong to the first
+    // PT_LOAD, as the ELF ABI requires. Otherwise the loader cannot translate
+    // their file offset to a runtime address and reports AT_PHDR as 0, so a
+    // program that only knows its TLS block from the auxiliary vector (one
+    // linked without user/linker.ld, like a guest-built executable) cannot
+    // find its PT_TLS segment. The page below the text still maps file offset
+    // zero and the text keeps its address.
     let ph = ELF_HEADER_SIZE;
+    let segment_base = ELF_BASE - ELF_LOAD_OFFSET as u64;
+    let segment_size = (ELF_LOAD_OFFSET + code_size) as u64;
     put_u32(&mut executable, ph, 1);
     put_u32(&mut executable, ph + 4, 5);
-    put_u64(&mut executable, ph + 8, ELF_LOAD_OFFSET as u64);
-    put_u64(&mut executable, ph + 16, ELF_BASE);
-    put_u64(&mut executable, ph + 24, ELF_BASE);
-    put_u64(&mut executable, ph + 32, code_size as u64);
-    put_u64(&mut executable, ph + 40, code_size as u64);
+    put_u64(&mut executable, ph + 8, 0);
+    put_u64(&mut executable, ph + 16, segment_base);
+    put_u64(&mut executable, ph + 24, segment_base);
+    put_u64(&mut executable, ph + 32, segment_size);
+    put_u64(&mut executable, ph + 40, segment_size);
     put_u64(&mut executable, ph + 48, 0x1000);
     executable.extend_from_slice(&object[24..]);
     Ok(executable)
@@ -3949,14 +3958,24 @@ pub fn link_elf_objects(objects: &[&[u8]]) -> Result<Vec<u8>, ToolchainError> {
     put_u16(&mut executable, 54, PROGRAM_HEADER_SIZE as u16);
     put_u16(&mut executable, 56, segment_count as u16);
 
+    // The ELF header and program header table must belong to the first
+    // PT_LOAD (ELF ABI), so the loader can report their runtime address as
+    // AT_PHDR. A guest-linked executable has no user/linker.ld symbols to
+    // describe its TLS block, so `user/runtime.c` has to find its PT_TLS
+    // through the auxiliary vector; with AT_PHDR = 0 it skips TLS setup and
+    // the first `%fs:0` thread-pointer read faults at address zero. The text
+    // stays at ELF_BASE because the segment maps file offset zero one page
+    // below it.
     let text_header = ELF_HEADER_SIZE;
+    let segment_base = ELF_BASE - ELF_LOAD_OFFSET as u64;
+    let segment_size = (ELF_LOAD_OFFSET + text_size) as u64;
     put_u32(&mut executable, text_header, ELF_PT_LOAD);
     put_u32(&mut executable, text_header + 4, ELF_PF_R | ELF_PF_X);
-    put_u64(&mut executable, text_header + 8, ELF_LOAD_OFFSET as u64);
-    put_u64(&mut executable, text_header + 16, ELF_BASE);
-    put_u64(&mut executable, text_header + 24, ELF_BASE);
-    put_u64(&mut executable, text_header + 32, text_size as u64);
-    put_u64(&mut executable, text_header + 40, text_size as u64);
+    put_u64(&mut executable, text_header + 8, 0);
+    put_u64(&mut executable, text_header + 16, segment_base);
+    put_u64(&mut executable, text_header + 24, segment_base);
+    put_u64(&mut executable, text_header + 32, segment_size);
+    put_u64(&mut executable, text_header + 40, segment_size);
     put_u64(&mut executable, text_header + 48, 0x1000);
 
     if data_segment {
@@ -4713,6 +4732,18 @@ mod tests {
             }
         }
         assert!(tls, "the linked program must carry a PT_TLS segment");
+        // `user/runtime.c` finds that PT_TLS through AT_PHDR, so the ELF header
+        // and the whole program header table have to live in the first PT_LOAD
+        // for the loader to translate their file offset to a mapped address.
+        let first_file_offset =
+            u64::from_le_bytes(executable[64 + 8..64 + 16].try_into().unwrap());
+        let first_file_size =
+            u64::from_le_bytes(executable[64 + 32..64 + 40].try_into().unwrap());
+        assert_eq!(first_file_offset, 0);
+        assert!(
+            first_file_size >= 64 + u64::from(headers) * 56,
+            "the first PT_LOAD must cover the ELF header and program headers"
+        );
     }
 
     /// The guest links exactly these inputs for the QEMU `CORE-RLIB-PASS`

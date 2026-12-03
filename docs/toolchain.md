@@ -48,6 +48,14 @@ executable statis dengan dua segmen:
 | data | section `SHF_ALLOC` non-eksekusi (`.data`, `.rodata`), GOT, template TLS, dan `.bss` | `R|W` |
 | TLS | `PT_TLS` untuk section `SHF_TLS` (`.tdata` + `.tbss`) | `R` |
 
+Header ELF dan seluruh tabel program header berada di dalam `PT_LOAD`
+pertama (file offset 0), satu halaman di bawah teks; dengan begitu loader
+dapat menerjemahkan offset-nya ke alamat runtime dan melaporkan `AT_PHDR`.
+Executable tanpa `user/linker.ld` tidak punya simbol `__oct_tls_*`, jadi
+`user/runtime.c` menemukan template TLS-nya lewat auxiliary vector itu, dan
+`AT_PHDR` nol akan membuat inisialisasi TLS dilewati (akses `%fs:0`
+pertama fault di alamat nol).
+
 Relokasi yang didukung: `R_X86_64_64`, `PC32`, `PLT32`, `32`, `32S`,
 `GOTPCREL`/`GOTPCRELX`/`REX_GOTPCRELX`/`GOTPC32` (slot GOT writable per simbol),
 TLS local-exec `TPOFF32`/`TPOFF64`, initial-exec `GOTTPOFF` (slot berisi

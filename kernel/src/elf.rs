@@ -10579,6 +10579,30 @@ mod tests {
     use crate::fs::{self, DirectoryEntry, FsError, Metadata};
 
     #[test]
+    fn reports_program_headers_for_a_linked_static_executable() {
+        // A program linked by the kernel's `ld` (and by `cc`) has no
+        // user/linker.ld `__oct_tls_*` symbols, so user/runtime.c finds its
+        // PT_TLS template only through AT_PHDR/AT_PHENT/AT_PHNUM. The loader
+        // has to translate the program header file offset to its mapped
+        // address even though the linker emits the header before the first
+        // segment's file data.
+        let executable = crate::toolchain::link(
+            &crate::toolchain::assemble(b".global _start\n.text\n_start:\nret\n").unwrap(),
+        )
+        .unwrap();
+        let parsed = parse(&executable).unwrap();
+        assert_ne!(parsed.program_headers, 0);
+        assert_eq!(parsed.program_header_count, 1);
+        let first = parsed
+            .segments
+            .iter()
+            .find(|segment| segment.file_offset == 0)
+            .expect("the ELF header page must belong to the first segment");
+        assert_eq!(parsed.program_headers, first.virtual_address + 64);
+        assert!(parsed.program_headers < first.virtual_address + first.file_size as u64);
+    }
+
+    #[test]
     fn failed_task_switch_restores_the_saved_current_task() {
         let mut active = UserProcess::new();
         let mut saved = UserProcess::new();

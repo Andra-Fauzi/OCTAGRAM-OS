@@ -1429,12 +1429,38 @@ jobs:
           summary="$(tr '\n' ' ' < "$tail_file" | tr -c 'A-Za-z0-9._-' '_' | tr -s '_' | tail -c 200)"
           echo "name=guest-failure-${summary:-unavailable}" >> "$GITHUB_OUTPUT"
 
+          # An ICE report starts with the panic location and prints a
+          # bug-report note whose file name leads to the report itself, and
+          # both sit further back than the 200-character tail above. Publish
+          # that block in the name of a second artifact: artifact names are
+          # visible without a token even though the files need one.
+          gate="$(grep -o 'TOOLCHAIN-[A-Z0-9-]*-FAIL' "$harness_log" 2>/dev/null | tail -n 1 || true)"
+          gate="${gate#TOOLCHAIN-}"
+          gate="${gate%-FAIL}"
+          panic_file="$RUNNER_TEMP/octagram-failure-panic.txt"
+          awk "/thread 'rustc' panicked at/{capture=1} capture{print} /we would appreciate a bug report/{exit}" \
+            "$serial_log" 2>/dev/null | head -c 8000 > "$panic_file" || true
+          panic_summary="$(tr '\n' ' ' < "$panic_file" | tr -c 'A-Za-z0-9._-' '_' | tr -s '_' | tail -c 170)"
+          if [ -s "$panic_file" ]; then
+            echo "panic_name=guest-panic-${gate:-nogate}-${panic_summary}" >> "$GITHUB_OUTPUT"
+          fi
+
       - name: Upload the failing guest output
         if: failure() && steps.guest-failure.outputs.name != ''
         uses: actions/upload-artifact@v4
         with:
           name: ${{ steps.guest-failure.outputs.name }}
           path: ${{ runner.temp }}/octagram-failure-tail.txt
+          if-no-files-found: warn
+          compression-level: 0
+          retention-days: 7
+
+      - name: Upload the failing guest panic
+        if: failure() && steps.guest-failure.outputs.panic_name != ''
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ steps.guest-failure.outputs.panic_name }}
+          path: ${{ runner.temp }}/octagram-failure-panic.txt
           if-no-files-found: warn
           compression-level: 0
           retention-days: 7

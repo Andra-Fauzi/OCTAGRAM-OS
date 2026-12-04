@@ -1414,6 +1414,12 @@ jobs:
           set -euo pipefail
           harness_log="$RUNNER_TEMP/octagram-toolchain-harness.log"
           serial_log="$(ls -t "$RUNNER_TEMP"/*serial*.log 2>/dev/null | head -n 1 || true)"
+          # The harness names the gate that failed ("TOOLCHAIN-<step>-FAIL");
+          # putting it first in the artifact name keeps the failing stage known
+          # even when the tail of the output is cut short below.
+          gate="$(grep -o 'TOOLCHAIN-[A-Z0-9-]*-FAIL' "$harness_log" 2>/dev/null | tail -n 1 || true)"
+          gate="${gate#TOOLCHAIN-}"
+          gate="${gate%-FAIL}"
           tail_file="$RUNNER_TEMP/octagram-failure-tail.txt"
           {
             echo "=== harness ==="
@@ -1423,24 +1429,29 @@ jobs:
             tail -c 8000 "$serial_log" 2>/dev/null || true
           } > "$tail_file"
           # actions/upload-artifact rejects names over 256 characters, so the
-          # summary stops at 200: with the 'guest-failure-' prefix that is at
-          # most 214, and the previous 380-character tail failed the step with
-          # a 400 before the artifact was ever created.
-          summary="$(tr '\n' ' ' < "$tail_file" | tr -c 'A-Za-z0-9._-' '_' | tr -s '_' | tail -c 200)"
-          echo "name=guest-failure-${summary:-unavailable}" >> "$GITHUB_OUTPUT"
+          # summary stops at 170: with the 'guest-failure-' prefix, the gate
+          # and its separator that is at most 206, and the previous
+          # 380-character tail failed the step with a 400 before the artifact
+          # was ever created.
+          summary="$(tr '\n' ' ' < "$tail_file" | tr -c 'A-Za-z0-9._-' '_' | tr -s '_' | tail -c 170)"
+          echo "name=guest-failure-${gate:-nogate}-${summary:-unavailable}" >> "$GITHUB_OUTPUT"
 
           # An ICE report starts with the panic location and prints a
           # bug-report note whose file name leads to the report itself, and
           # both sit further back than the 200-character tail above. Publish
           # that block in the name of a second artifact: artifact names are
           # visible without a token even though the files need one.
-          gate="$(grep -o 'TOOLCHAIN-[A-Z0-9-]*-FAIL' "$harness_log" 2>/dev/null | tail -n 1 || true)"
-          gate="${gate#TOOLCHAIN-}"
-          gate="${gate%-FAIL}"
           panic_file="$RUNNER_TEMP/octagram-failure-panic.txt"
-          awk "/thread 'rustc' panicked at/{capture=1} capture{print} /we would appreciate a bug report/{exit}" \
+          # Recent Rust prints the thread id between the thread name and
+          # 'panicked at' ("thread 'rustc' (140234) panicked at
+          # compiler/..."), so the two parts are matched separately: one
+          # literal run never matched and this upload stayed skipped.
+          awk "/thread 'rustc'.*panicked at/{capture=1} capture{print} /we would appreciate a bug report/{exit}" \
             "$serial_log" 2>/dev/null | head -c 8000 > "$panic_file" || true
-          panic_summary="$(tr '\n' ' ' < "$panic_file" | tr -c 'A-Za-z0-9._-' '_' | tr -s '_' | tail -c 170)"
+          # Keep the head of the block: the panic location and its message
+          # lead it, while the tail only repeats the bug-report and ICE-file
+          # notes.
+          panic_summary="$(tr '\n' ' ' < "$panic_file" | tr -c 'A-Za-z0-9._-' '_' | tr -s '_' | head -c 190)"
           if [ -s "$panic_file" ]; then
             echo "panic_name=guest-panic-${gate:-nogate}-${panic_summary}" >> "$GITHUB_OUTPUT"
           fi

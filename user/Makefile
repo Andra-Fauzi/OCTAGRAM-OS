@@ -236,6 +236,7 @@ LIBCXX_OBJECTS := \
 	build/libcxx/strstream.o \
 	build/libcxx/shared_mutex.o \
 	build/libcxx/barrier.o \
+	build/libcxx/condition_variable.o \
 	build/libcxx/condition_variable_destructor.o \
 	build/libcxx/any.o \
 	build/libcxx/optional.o \

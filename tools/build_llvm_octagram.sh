@@ -220,6 +220,12 @@ install_complete() {
 # The CMake flag vector is the single source for both the configure step and
 # the build-input stamp: an orchestration-only edit (budget, signals,
 # checkpoints) cannot change the stamp, while a changed flag does.
+#
+# Threads stay ON: rustc_codegen_llvm::init aborts with "LLVM compiled
+# without support for threads" when LLVMIsMultithreaded() is false, and that
+# check runs before any compile. OCTAGRAM's pthread ABI lives in libc.a, so
+# CMake's FindThreads result is preseeded by octagram-toolchain.cmake and
+# Threads::Threads adds no separate library.
 cmake_flags() {
     cat <<EOF
 -G
@@ -234,7 +240,7 @@ Ninja
 -DLLVM_LINK_LLVM_DYLIB=OFF
 -DLLVM_BUILD_SHARED_LIBS=OFF
 -DBUILD_SHARED_LIBS=OFF
--DLLVM_ENABLE_THREADS=OFF
+-DLLVM_ENABLE_THREADS=ON
 -DLLVM_ENABLE_EH=OFF
 -DLLVM_ENABLE_RTTI=OFF
 -DLLVM_ENABLE_TERMINFO=OFF

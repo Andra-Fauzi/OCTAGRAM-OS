@@ -538,6 +538,14 @@ jobs:
           done
           test -n "$(ls "$prefix"/lib/libLLVM*.a 2>/dev/null)" \
             || { echo "FAIL: no libLLVM*.a in $prefix/lib"; fail=1; }
+          # rustc_codegen_llvm::init aborts with "LLVM compiled without
+          # support for threads" when LLVMIsMultithreaded() is false, and it
+          # does so before the first compile. The generated header records
+          # the threaded build, so a threads-off libLLVM fails here instead
+          # of inside the guest job.
+          threads_header="$prefix/include/llvm/Config/llvm-config.h"
+          grep -q '^#define LLVM_ENABLE_THREADS 1' "$threads_header" 2>/dev/null \
+            || { echo "FAIL: libLLVM was built without threads"; fail=1; }
           # bin/llvm-config is a target ELF, so the rustc job queries the
           # host-runnable replacement. It is a script, so it can be exercised
           # here instead of only inside the guest.
@@ -782,9 +790,9 @@ jobs:
         uses: actions/cache/restore@v4
         with:
           path: build/toolchain/rust
-          key: octagram-rust-build-${{ env.LLVM_VERSION }}-${{ hashFiles('tools/bootstrap_rustc_octagram.sh', 'tools/patch_rust_llvm_octagram.py', 'tools/octagram-rust-linker.sh', 'tools/host_llvm_config_wrapper.py', 'tools/apply_rust_libc_octagram.py', 'tools/apply_rust_octagram_host_target.py', 'tools/patch_rust_std_octagram.py', 'tools/patch_getrandom_octagram.py', 'tools/patch_errno_octagram.py', 'tools/patch_tempfile_octagram.py', 'tools/patch_filetime_octagram.py', 'tools/patch_socket2_octagram.py', 'tools/patch_rustix_octagram.py', 'tools/patch_terminal_size_octagram.py', 'tools/patch_ctrlc_octagram.py', 'tools/patch_nix_octagram.py', 'tools/patch_openssl_src_octagram.py', 'patches/rustix-1.1.6-octagram.patch', 'tools/stage_octagram_toolchain.sh', 'tools/stage_rust_none_core.sh', 'patches/rust/**', 'patches/rust-std/**', 'patches/libc/**', 'patches/rust-libc/**', 'user/toolchain/**', 'user/include/**', 'user/*.c', 'user/linker.ld') }}-${{ github.run_id }}-${{ github.run_attempt }}
+          key: octagram-rust-build-${{ env.LLVM_VERSION }}-${{ hashFiles('tools/bootstrap_rustc_octagram.sh', 'tools/patch_rust_llvm_octagram.py', 'tools/octagram-rust-linker.sh', 'tools/host_llvm_config_wrapper.py', 'tools/apply_rust_libc_octagram.py', 'tools/apply_rust_octagram_host_target.py', 'tools/patch_rust_std_octagram.py', 'tools/patch_getrandom_octagram.py', 'tools/patch_errno_octagram.py', 'tools/patch_tempfile_octagram.py', 'tools/patch_filetime_octagram.py', 'tools/patch_socket2_octagram.py', 'tools/patch_rustix_octagram.py', 'tools/patch_terminal_size_octagram.py', 'tools/patch_ctrlc_octagram.py', 'tools/patch_nix_octagram.py', 'tools/patch_openssl_src_octagram.py', 'patches/rustix-1.1.6-octagram.patch', 'tools/stage_octagram_toolchain.sh', 'tools/stage_rust_none_core.sh', 'tools/build_llvm_octagram.sh', 'patches/rust/**', 'patches/rust-std/**', 'patches/libc/**', 'patches/rust-libc/**', 'user/toolchain/**', 'user/include/**', 'user/*.c', 'user/linker.ld') }}-${{ github.run_id }}-${{ github.run_attempt }}
           restore-keys: |
-            octagram-rust-build-${{ env.LLVM_VERSION }}-${{ hashFiles('tools/bootstrap_rustc_octagram.sh', 'tools/patch_rust_llvm_octagram.py', 'tools/octagram-rust-linker.sh', 'tools/host_llvm_config_wrapper.py', 'tools/apply_rust_libc_octagram.py', 'tools/apply_rust_octagram_host_target.py', 'tools/patch_rust_std_octagram.py', 'tools/patch_getrandom_octagram.py', 'tools/patch_errno_octagram.py', 'tools/patch_tempfile_octagram.py', 'tools/patch_filetime_octagram.py', 'tools/patch_socket2_octagram.py', 'tools/patch_rustix_octagram.py', 'tools/patch_terminal_size_octagram.py', 'tools/patch_ctrlc_octagram.py', 'tools/patch_nix_octagram.py', 'tools/patch_openssl_src_octagram.py', 'patches/rustix-1.1.6-octagram.patch', 'tools/stage_octagram_toolchain.sh', 'tools/stage_rust_none_core.sh', 'patches/rust/**', 'patches/rust-std/**', 'patches/libc/**', 'patches/rust-libc/**', 'user/toolchain/**', 'user/include/**', 'user/*.c', 'user/linker.ld') }}-
+            octagram-rust-build-${{ env.LLVM_VERSION }}-${{ hashFiles('tools/bootstrap_rustc_octagram.sh', 'tools/patch_rust_llvm_octagram.py', 'tools/octagram-rust-linker.sh', 'tools/host_llvm_config_wrapper.py', 'tools/apply_rust_libc_octagram.py', 'tools/apply_rust_octagram_host_target.py', 'tools/patch_rust_std_octagram.py', 'tools/patch_getrandom_octagram.py', 'tools/patch_errno_octagram.py', 'tools/patch_tempfile_octagram.py', 'tools/patch_filetime_octagram.py', 'tools/patch_socket2_octagram.py', 'tools/patch_rustix_octagram.py', 'tools/patch_terminal_size_octagram.py', 'tools/patch_ctrlc_octagram.py', 'tools/patch_nix_octagram.py', 'tools/patch_openssl_src_octagram.py', 'patches/rustix-1.1.6-octagram.patch', 'tools/stage_octagram_toolchain.sh', 'tools/stage_rust_none_core.sh', 'tools/build_llvm_octagram.sh', 'patches/rust/**', 'patches/rust-std/**', 'patches/libc/**', 'patches/rust-libc/**', 'user/toolchain/**', 'user/include/**', 'user/*.c', 'user/linker.ld') }}-
 
       - name: Report the restored rustc checkpoint
         # Make a resume visible in the log. The state file names the phase the

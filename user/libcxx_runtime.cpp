@@ -22,22 +22,13 @@ _LIBCPP_BEGIN_NAMESPACE_STD
 // every program that pulls those archive members fail to link with "multiple
 // definition", so the libc++ versions are used.
 
-// src/condition_variable.cpp pulls in src/thread.cpp (std::__thread_struct),
-// promise/future support, and the libc++ support shim layer, none of which the
-// OCTAGRAM port has yet. The class is a thin wrapper over pthread condition
-// variables that user/pthread.h already provides, so the members needed by
-// mutex.cpp and by guest code are defined here instead.
-// The destructor itself lives in libc++.a (condition_variable_destructor.o);
-// only the members from src/condition_variable.cpp are missing here.
-
-void condition_variable::notify_one() _NOEXCEPT { pthread_cond_signal(&__cv_); }
-
-void condition_variable::notify_all() _NOEXCEPT { pthread_cond_broadcast(&__cv_); }
-
-void condition_variable::wait(unique_lock<mutex>& lock)
-{
-    pthread_cond_wait(&__cv_, lock.mutex()->native_handle());
-}
+// std::condition_variable lives entirely in libc++.a
+// (condition_variable.o and condition_variable_destructor.o). Its support
+// layer is a thin wrapper over the pthread condition variables that
+// user/pthread.h already provides, so libLLVM's threaded build and guest code
+// share one definition. Do not define those members here: a threads-on libLLVM
+// pulls condition_variable.o out of the archive, and a local copy would fail
+// the link with "multiple definition".
 
 _LIBCPP_END_NAMESPACE_STD
 

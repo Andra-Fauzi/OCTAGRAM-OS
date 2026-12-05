@@ -4845,21 +4845,41 @@ pid_t getpid(void)
     return (pid_t)posix_result(oct_getpid());
 }
 
+/*
+ * Linux-number entry point used by runtimes that bypass the libc wrappers.
+ *
+ * <sys/syscall.h> keeps the Linux numbers because that is what LLVM and Rust's
+ * std hard-code: LLVM's Unix/Threading.inc asks for gettid, and Rust's std
+ * reaches every futex wait/notify through syscall(SYS_futex, ...) instead of
+ * the pthread wrappers. The kernel numbers its own calls differently (futex is
+ * 94 there), so translate the calls those runtimes issue and keep the rest
+ * ENOSYS. Without the futex translation every Rust Mutex/Condvar/park wait
+ * returns immediately and the scheduler spins instead of blocking.
+ */
 long syscall(long number, ...)
 {
-    if (number == 186) {
-        return (long)getpid();
-    }
-    if (number == 218) {
+    switch (number) {
+    case 202: { /* futex */
         va_list arguments;
         va_start(arguments, number);
-        (void)va_arg(arguments, void *);
+        uint64_t address = va_arg(arguments, uint64_t);
+        uint32_t operation = (uint32_t)va_arg(arguments, uint64_t);
+        uint32_t value = (uint32_t)va_arg(arguments, uint64_t);
+        uint64_t timeout = va_arg(arguments, uint64_t);
+        uint64_t second_address = va_arg(arguments, uint64_t);
+        uint32_t bitset = (uint32_t)va_arg(arguments, uint64_t);
         va_end(arguments);
-        return (long)getpid();
+        /* Kernel syscall 94 is futex with the Linux argument layout. */
+        return (long)posix_result(oct_syscall6(
+            94, address, operation, value, timeout, second_address, bitset));
     }
-    (void)number;
-    errno = ENOSYS;
-    return -1;
+    case 186: /* gettid */
+    case 218: /* set_tid_address; clear_child_tid is not modelled yet */
+        return (long)posix_result(oct_thread_self());
+    default:
+        errno = ENOSYS;
+        return -1;
+    }
 }
 
 int isatty(int fd)

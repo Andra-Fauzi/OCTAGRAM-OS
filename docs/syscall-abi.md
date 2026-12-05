@@ -247,6 +247,13 @@ Demo `/bin/syscall-compat-demo` menguji WAIT/WAKE, timeout relatif, timeout
 absolut WAIT_BITSET, bitset mismatch/match, serta pemindahan waiter dengan
 REQUEUE lalu wake pada alamat tujuan.
 
+Entri `syscall()` di runtime memakai nomor Linux dari `<sys/syscall.h>` karena
+itulah yang dipanggil LLVM dan Rust std. `futex` (202) diterjemahkan ke syscall
+kernel 94 dengan argumen yang sama, `gettid` (186) dan `set_tid_address` (218)
+mengembalikan tid thread pemanggil (`clear_child_tid` belum dimodelkan), dan
+nomor lain tetap `-ENOSYS`. Tanpa terjemahan ini `Mutex`/`Condvar`/`park` milik
+Rust std kembali seketika dan task berputar alih-alih memblokir.
+
 `epoll` memakai `struct epoll_event` padat (`u32 events`, `u64 data`, 12 byte).
 `epoll_create1` menerima flag apa pun tanpa mengubah perilaku; `epoll_ctl`
 mendukung `ADD`, `MOD`, dan `DEL` dengan semantik errno Linux (`EEXIST` untuk

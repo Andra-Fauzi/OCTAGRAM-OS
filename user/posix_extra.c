@@ -771,18 +771,8 @@ int get_nprocs_conf(void)
     return configured < 1 ? 1 : (int)configured;
 }
 
-unsigned long getauxval(unsigned long type)
-{
-    (void)type;
-    /*
-     * OCTAGRAM does not capture the initial stack's auxiliary vector, so there
-     * is nothing truthful to return. ENOENT is the documented result for an
-     * absent entry, which keeps glibc-compatible callers on their fallback
-     * path instead of acting on fabricated values.
-     */
-    errno = ENOENT;
-    return 0;
-}
+/* getauxval() lives in runtime.c next to the auxiliary vector that crt0
+ * records, so it can answer from the entries the kernel really published. */
 
 /* ---- getopt / getopt_long ----------------------------------------------- */
 

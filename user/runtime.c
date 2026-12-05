@@ -42,6 +42,7 @@
 #include <sys/epoll.h>
 #include <sys/eventfd.h>
 #include <sys/random.h>
+#include <sys/auxv.h>
 #include <sys/resource.h>
 #include <sys/shm.h>
 #include <sys/capability.h>
@@ -9695,6 +9696,21 @@ static int oct_dladdr_auxv_lookup(uintptr_t wanted, uintptr_t *value)
     return 0;
 }
 
+/* The kernel publishes only the entries it actually builds on the initial
+ * stack (AT_PHDR, AT_PHENT, AT_PHNUM, AT_PAGESZ, AT_BASE, AT_ENTRY). Report
+ * exactly those and keep ENOENT for everything else, which is the documented
+ * answer for an absent entry, instead of inventing a page size or entry point.
+ */
+unsigned long getauxval(unsigned long type)
+{
+    uintptr_t value = 0;
+    if (type != 0 && oct_dladdr_auxv_lookup((uintptr_t)type, &value)) {
+        return (unsigned long)value;
+    }
+    errno = ENOENT;
+    return 0;
+}
+
 static int oct_dladdr_executable_file(const char *path)
 {
     struct stat information;
@@ -9760,6 +9776,40 @@ static const char *oct_dladdr_program_path(void)
         search = separator + 1;
     }
     return NULL;
+}
+
+/* Path of the running executable, for std::env::current_exe().
+ *
+ * There is no /proc to read it from and the kernel does not publish AT_EXECFN,
+ * so argv[0] is the only record of how this process was started: a path names
+ * the file directly, and a bare name was searched on PATH by the parent the
+ * way execvp() searches it. oct_dladdr_program_path() already resolves both
+ * forms through realpath(), so the answer names the file that is mapped rather
+ * than the string the parent happened to pass. Cargo hands this path to rustc
+ * as $CARGO on every invocation, so a failure here stops the build instead of
+ * producing a wrong artifact.
+ *
+ * Returns the path length without the NUL byte, or -1 with errno set (ENOENT
+ * when argv[0] names nothing that exists, ERANGE when the buffer is too small).
+ */
+ssize_t octagram_executable_path(char *buffer, size_t size)
+{
+    if (buffer == NULL) {
+        errno = EFAULT;
+        return -1;
+    }
+    const char *path = oct_dladdr_program_path();
+    if (path == NULL) {
+        errno = ENOENT;
+        return -1;
+    }
+    size_t length = strlen(path);
+    if (length + 1 > size) {
+        errno = ERANGE;
+        return -1;
+    }
+    memcpy(buffer, path, length + 1);
+    return (ssize_t)length;
 }
 
 static int oct_dladdr_fail(const char *reason)

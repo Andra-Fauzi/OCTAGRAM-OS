@@ -254,6 +254,38 @@ mengembalikan tid thread pemanggil (`clear_child_tid` belum dimodelkan), dan
 nomor lain tetap `-ENOSYS`. Tanpa terjemahan ini `Mutex`/`Condvar`/`park` milik
 Rust std kembali seketika dan task berputar alih-alih memblokir.
 
+### Kebutuhan `cargo build` di dalam guest
+
+Gate M5 menjalankan `cargo build --offline --locked` di dalam guest, jadi yang
+harus tersedia adalah proses, lock, pipe, dan satu-satunya akses bergaya
+`/proc` yang dipakai Rust std:
+
+- Proses: `fork`, `execve`, `posix_spawn`, `pipe`/`pipe2`, `dup2`/`dup3`, dan
+  `waitpid`. `pipe2` menyimpan `O_CLOEXEC` sebagai `FD_CLOEXEC`, dan `execve`
+  menutup deskriptor tersebut sekaligus melepas flock yang dipegangnya, sehingga
+  pipe handshake `std::process` mencapai EOF seperti di Linux. `posix_spawn`
+  dibangun di atas `fork` + `execve`.
+- Lock: `flock` (syscall 150) dan bentuk whole-file `F_SETLK`/`F_SETLKW`/`F_GETLK`
+  pada `fcntl`. `tools/patch_rust_std_octagram.py` mengarahkan `File::lock` dan
+  `try_lock` Rust std ke `flock`, yang dipakai Cargo untuk `.cargo-lock`.
+- Pipe: `poll`, `select`, dan `epoll_wait` melaporkan readiness pipe yang sama
+  dengan `read`/`write`, jadi jobserver Cargo tidak berputar sia-sia.
+- `/proc`: tidak ada dan kernel tidak mempublikasikan `AT_EXECFN`, sehingga
+  `std::env::current_exe()` dilayani `octagram_executable_path()`: runtime
+  menyimpan `argv[0]`, mencari nama tanpa `/` pada `PATH` seperti `execvp()`,
+  lalu mengembalikan hasil `realpath()` dari file yang benar-benar dijalankan.
+  Cargo memakai path itu sebagai `$CARGO` pada setiap pemanggilan rustc.
+
+`getauxval()` menyajikan entri yang benar-benar dipublikasikan kernel
+(`AT_PHDR`, `AT_PHENT`, `AT_PHNUM`, `AT_PAGESZ`, `AT_BASE`, `AT_ENTRY`) dan
+`ENOENT` untuk sisanya, termasuk `AT_EXECFN`. Auxiliary vector yang sama dipakai
+`dladdr` untuk menamai program statis saat rustc menurunkan sysroot-nya.
+
+Stub yang sengaja dibiarkan karena tidak dilewati jalur ini: `utimes`/
+`futimens`/`utimensat` (kernel belum punya syscall pengubah waktu),
+`statvfs`/`statfs` (tidak ada syscall kapasitas), `system`, `mkfifo`/`mknod`,
+`chroot`, `madvise`/`mremap`, `pthread_kill`, dan `freopen`.
+
 `epoll` memakai `struct epoll_event` padat (`u32 events`, `u64 data`, 12 byte).
 `epoll_create1` menerima flag apa pun tanpa mengubah perilaku; `epoll_ctl`
 mendukung `ADD`, `MOD`, dan `DEL` dengan semantik errno Linux (`EEXIST` untuk

@@ -498,6 +498,21 @@ def main() -> int:
     )
     require(
         std_patch,
+        "def install_octagram_current_exe(std: Path)",
+        "std::env::current_exe must resolve the executable instead of reporting Unsupported; Cargo passes it to rustc as $CARGO",
+    )
+    require(
+        std_patch,
+        "octagram_executable_path",
+        "std::env::current_exe must read the executable path from the OCTAGRAM C runtime",
+    )
+    require(
+        std_patch,
+        'RUST-STD-OCTAGRAM-CURRENT-EXE-PASS',
+        "the std patcher must report the OCTAGRAM current_exe implementation",
+    )
+    require(
+        std_patch,
         'stack_overflow_mod = std / "sys/pal/unix/stack_overflow/mod.rs"',
         "the std PAL patcher must avoid Linux pthread stack introspection on OCTAGRAM",
     )

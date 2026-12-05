@@ -28,9 +28,11 @@ extern "C" {
 #define AT_EXECFN 31
 
 /*
- * OCTAGRAM does not capture the initial stack's auxiliary vector, so every
- * query reports ENOENT and returns 0. Callers keep their fallback path instead
- * of receiving a fabricated page size or entry point.
+ * The kernel publishes AT_PHDR, AT_PHENT, AT_PHNUM, AT_PAGESZ, AT_BASE and
+ * AT_ENTRY on the initial stack; crt0 records that vector before application
+ * code can replace environ, and getauxval() answers from it. Any other entry,
+ * including AT_EXECFN and AT_RANDOM, reports ENOENT and returns 0 so callers
+ * keep their fallback path instead of receiving a fabricated value.
  */
 unsigned long getauxval(unsigned long type);
 

@@ -309,6 +309,68 @@ def widen_linux_cfg_gates(std: Path) -> None:
     print(f"RUST-STD-OCTAGRAM-CFG-PASS: {widened} std files now select Linux for OCTAGRAM")
 
 
+def install_octagram_current_exe(std: Path) -> None:
+    """Give std::env::current_exe() a real answer for OCTAGRAM.
+
+    There is no /proc to read the executable path from and the kernel does not
+    publish AT_EXECFN, so the previous stub returned Unsupported. Cargo passes
+    that path to rustc as $CARGO on every rustc invocation, so the stub turned
+    `cargo build` into an immediate error. The C runtime keeps the executable's
+    argv[0] and resolves it the way execvp() does, which is the one record of
+    how the process was started that does not need /proc.
+    """
+    paths_unix = std / "sys/paths/unix.rs"
+    anchor = '#[cfg(target_os = "aix")]\npub fn current_exe() -> io::Result<PathBuf> {'
+    legacy = (
+        '#[cfg(target_os = "octagram")]\n'
+        'pub fn current_exe() -> io::Result<PathBuf> {\n'
+        "    Err(io::Error::new(\n"
+        "        io::ErrorKind::Unsupported,\n"
+        '        "current_exe is not supported by the current OCTAGRAM process ABI",\n'
+        "    ))\n"
+        "}\n\n"
+    )
+    octagram = (
+        '#[cfg(target_os = "octagram")]\n'
+        'pub fn current_exe() -> io::Result<PathBuf> {\n'
+        "    // OCTAGRAM has no /proc, and the kernel does not publish AT_EXECFN, so\n"
+        "    // the C runtime resolves argv[0] instead: a path names the file directly\n"
+        "    // and a bare name is searched on PATH the way execvp() does. The answer\n"
+        "    // is canonical, so it names the file that is actually mapped. Cargo\n"
+        "    // passes this path to rustc as $CARGO, so it must not be a stub.\n"
+        '    unsafe extern "C" {\n'
+        "        fn octagram_executable_path(\n"
+        "            buffer: *mut libc::c_char,\n"
+        "            size: libc::size_t,\n"
+        "        ) -> libc::ssize_t;\n"
+        "    }\n"
+        "    let mut buffer = [0u8; 4096];\n"
+        "    let length = unsafe {\n"
+        "        octagram_executable_path(buffer.as_mut_ptr().cast::<libc::c_char>(), buffer.len())\n"
+        "    };\n"
+        "    if length < 0 {\n"
+        "        return Err(io::Error::last_os_error());\n"
+        "    }\n"
+        "    use crate::os::unix::ffi::OsStringExt;\n"
+        "    Ok(PathBuf::from(crate::ffi::OsString::from_vec(\n"
+        "        buffer[..length as usize].to_vec(),\n"
+        "    )))\n"
+        "}\n\n"
+    )
+    source = paths_unix.read_text(encoding="utf-8")
+    if octagram in source:
+        pass
+    elif legacy in source:
+        # A checkpointed build directory may still carry the earlier stub.
+        paths_unix.write_text(source.replace(legacy, octagram, 1), encoding="utf-8")
+    else:
+        replace_once(paths_unix, anchor, octagram + anchor)
+    print(
+        "RUST-STD-OCTAGRAM-CURRENT-EXE-PASS: "
+        "current_exe resolves argv[0] through the OCTAGRAM C runtime"
+    )
+
+
 def main() -> int:
     std_override = os.environ.get("OCTAGRAM_RUST_STD_ROOT")
     if std_override:
@@ -465,20 +527,7 @@ def main() -> int:
         '    any(target_os = "horizon", target_os = "cygwin", target_os = "redox") => {',
     )
 
-    paths_unix = std / "sys/paths/unix.rs"
-    current_exe_anchor = "#[cfg(target_os = \"aix\")]\npub fn current_exe() -> io::Result<PathBuf> {"
-    replace_once(
-        paths_unix,
-        current_exe_anchor,
-        "#[cfg(target_os = \"octagram\")]\n"
-        + "pub fn current_exe() -> io::Result<PathBuf> {\n"
-        + "    Err(io::Error::new(\n"
-        + "        io::ErrorKind::Unsupported,\n"
-        + "        \"current_exe is not supported by the current OCTAGRAM process ABI\",\n"
-        + "    ))\n"
-        + "}\n\n"
-        + current_exe_anchor,
-    )
+    install_octagram_current_exe(std)
 
     # OCTAGRAM exposes clock_nanosleep on CLOCK_MONOTONIC. Keep the generic
     # Unix filesystem copy path: CachedFileMetadata is only consumed by the

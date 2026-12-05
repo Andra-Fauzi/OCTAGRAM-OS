@@ -3,6 +3,7 @@
 
 #include <stddef.h>
 #include <stdint.h>
+#include <sys/types.h>
 
 extern char **environ;
 
@@ -950,5 +951,12 @@ static inline int64_t oct_sched_getparam(uint64_t pid, void *param)
 {
     return oct_syscall2(138, pid, (uint64_t)(uintptr_t)param);
 }
+
+/* Path of the running executable. OCTAGRAM has no /proc and the kernel does not
+ * publish AT_EXECFN, so the runtime resolves argv[0] (a path directly, a bare
+ * name through PATH) and returns the canonical path of that file. This is the
+ * answer std::env::current_exe() reports, which Cargo needs to tell rustc where
+ * Cargo is. Returns the length without the NUL byte, or -1 with errno set. */
+ssize_t octagram_executable_path(char *buffer, size_t size);
 
 #endif

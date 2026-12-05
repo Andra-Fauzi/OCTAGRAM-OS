@@ -4,6 +4,9 @@
 // waiting for the real LLVM build, and it never blocks.
 #include <condition_variable>
 #include <mutex>
+#include <sys/syscall.h>
+#include <thread>
+#include <unistd.h>
 
 static std::mutex global_mutex;
 static std::condition_variable global_condition;
@@ -35,5 +38,19 @@ int main()
     if (global_mutex.try_lock()) {
         global_mutex.unlock();
     }
-    return initialised == 1 ? 0 : 1;
+
+    // libLLVM's Unix/Threading.inc reports the thread id with the raw syscall
+    // number, so the header must expose __NR_gettid as well as SYS_gettid.
+    long thread_id = syscall(__NR_gettid);
+    if (thread_id >= 0) {
+        initialised++;
+    }
+
+    // ThreadPool and hardware_concurrency() also need std::thread, whose
+    // libc++ object pulls pthread_create out of libc.a.
+    if (std::thread::hardware_concurrency() == 0) {
+        return 2;
+    }
+
+    return initialised == 2 ? 0 : 1;
 }

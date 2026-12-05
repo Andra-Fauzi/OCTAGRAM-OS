@@ -2,6 +2,12 @@
 #define OCTAGRAM_SYS_SYSCALL_H
 
 #define SYS_gettid 186
+/* LLVM's Unix/Threading.inc reports the current thread id as
+ * `syscall(__NR_gettid)`, the spelling <asm/unistd.h> provides on glibc.
+ * OCTAGRAM only ships the SYS_* names, so alias the raw number here. */
+#ifndef __NR_gettid
+#define __NR_gettid SYS_gettid
+#endif
 #define SYS_set_tid_address 218
 #define SYS_rt_sigaction 13
 #define SYS_rt_sigprocmask 14

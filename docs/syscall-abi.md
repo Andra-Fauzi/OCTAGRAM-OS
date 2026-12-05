@@ -233,9 +233,22 @@ hanya membangunkan waiter yang bitset-nya beririsan dengan `R9`.
 futex tujuan. Nilai balik menghitung waiter yang dibangunkan; waiter yang hanya
 dipindahkan tidak ikut dihitung.
 
+Perbandingan kata futex diulang lagi di bawah kunci scheduler tepat sebelum
+waiter didaftarkan. Tanpa itu, `FUTEX_WAKE` yang berjalan di antara pembacaan
+di syscall dan pendaftaran waiter (timer preemptif bisa memilih thread lain)
+menemukan tidak ada penunggu dan bangunnya hilang selamanya, sehingga waiter
+tidur tanpa batas; perbandingan ulang membuatnya kembali `-EAGAIN` seperti biasa.
+Thread yang keluar juga melepas `robust_list` miliknya sebelum stack-nya dilepas,
+sehingga waiter `FUTEX_WAIT` pada mutex robust melihat `FUTEX_OWNER_DIED` dan
+menutup deskriptor yang membawa `flock` membangunkan penunggu `FileLock`.
+
 Timeout relatif diperiksa timer LAPIC sehingga `-ETIMEDOUT` dikembalikan tanpa
 polling dari user space. Bila tidak ada task lain yang dapat dijalankan dan
-tidak ada timeout, `FUTEX_WAIT` dapat mengembalikan `-EDEADLK`. Flag
+tidak ada timeout, `FUTEX_WAIT` membiarkan task tetap diblokir dan kernel
+menganggur sampai ada wake, sinyal, atau timeout. Bila keadaan itu bertahan,
+kernel mencetak ringkasan `[stall]` di serial log (maksimum tiga kali per boot)
+berisi tid/pid setiap task, jenis penantian, alamat futex, kata futex, deadline,
+dan `rip` user, supaya deadlock bisa didiagnosis dari log CI. Flag
 `FUTEX_PRIVATE_FLAG` diterima tetapi tidak mengubah perilaku. Implementasi
 mencocokkan waiter berdasarkan PID, sehingga operasi futex hanya menjangkau
 thread dalam proses yang sama; shared-futex antarproses belum didukung.

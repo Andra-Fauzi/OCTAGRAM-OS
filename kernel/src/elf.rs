@@ -2507,6 +2507,10 @@ fn run_loaded_processes(
             };
 
             let Some((frame_pointer, thread_pointer_value)) = next else {
+                {
+                    let scheduler = USER_SCHEDULER.lock();
+                    dump_stalled_scheduler(&scheduler);
+                }
                 unsafe {
                     core::arch::asm!("sti; hlt");
                 }
@@ -3798,6 +3802,10 @@ fn syscall_thread_exit(frame: &mut InterruptFrame) -> *mut InterruptFrame {
         "[thread-debug] exit tid={} result={:#x}",
         tid, frame.rdi
     );
+    // Robust futex: tandai futex milik thread ini dan bangunkan waiter-nya
+    // sebelum stack/TLS-nya dilepas. Tanpa ini thread yang keluar saat masih
+    // memegang mutex robust membuat pemilik berikutnya tidur selamanya.
+    release_robust_list(&mut scheduler, current);
     let memory = Arc::clone(&scheduler.processes[current].image.memory);
     if let Some((base, length)) = scheduler.processes[current].thread_mapping.take()
         && let Err(error) = unmap_mapping_range(&mut memory.mmap_pages.lock(), base, length)
@@ -3834,6 +3842,9 @@ fn syscall_thread_exit(frame: &mut InterruptFrame) -> *mut InterruptFrame {
             crate::network::close_tcp_socket(&socket);
         }
     }
+    // Deskriptor thread membawa salinan `OpenFile`; penutupannya bisa melepas
+    // advisory lock, jadi waiter flock perlu mencoba ulang.
+    wake_file_lock_waiters_in_scheduler(&mut scheduler);
 
     for waiter in &mut scheduler.processes {
         if waiter.waiting_for != Some(ProcessWait::Thread(tid)) {
@@ -4598,6 +4609,7 @@ fn block_current_on_futex(
     frame: &mut InterruptFrame,
     address: u64,
     bitset: u32,
+    value: u32,
     deadline: Option<u64>,
 ) -> *mut InterruptFrame {
     let frame_pointer = frame as *mut InterruptFrame;
@@ -4613,6 +4625,15 @@ fn block_current_on_futex(
             frame.rax = (-(EINTR as i64)) as u64;
             return frame_pointer;
         }
+    }
+    // Bandingkan ulang kata futex sambil memegang kunci scheduler. Pembangunkan
+    // lain bisa berjalan di antara pembacaan di `syscall_futex` dan pendaftaran
+    // waiter ini (timer preemptif bisa memilih thread yang memanggil
+    // `FUTEX_WAKE`), dan wake yang jatuh di celah itu hilang selamanya.
+    // Penunggu yang melihat kata sudah berubah kembali `-EAGAIN` seperti biasa.
+    if unsafe { (address as *const u32).read_unaligned() } != value {
+        frame.rax = (-(EAGAIN as i64)) as u64;
+        return frame_pointer;
     }
     scheduler.processes[current].frame_pointer = frame_pointer as usize;
     scheduler.processes[current].waiting_for = Some(ProcessWait::Futex { address, bitset });
@@ -4982,7 +5003,7 @@ fn syscall_futex(frame: &mut InterruptFrame) -> *mut InterruptFrame {
                 frame.rax = (-(ETIMEDOUT as i64)) as u64;
                 return frame_pointer;
             }
-            block_current_on_futex(frame, address, bitset, deadline)
+            block_current_on_futex(frame, address, bitset, value, deadline)
         }
         _ => {
             frame.rax = (-(ENOSYS as i64)) as u64;
@@ -5070,6 +5091,87 @@ fn wake_file_lock_waiters_in_scheduler(scheduler: &mut UserScheduler) {
             process.waiting_for = None;
             process.wait_deadline = None;
         }
+    }
+}
+
+/// Ringkas keadaan scheduler saat tidak ada satu pun task yang runnable.
+/// Deadlock di guest tidak bisa direproduksi di mesin build (tidak ada QEMU),
+/// jadi satu dump di serial log CI adalah satu-satunya cara melihat task mana
+/// yang tertidur dan pada alamat futex mana. Dibatasi tiga kali per boot dan
+/// minimal 5 detik antar-dump supaya tidak membanjiri serial.
+fn dump_stalled_scheduler(scheduler: &UserScheduler) {
+    static LAST_DUMP_MS: AtomicU64 = AtomicU64::new(0);
+    static DUMP_COUNT: AtomicU64 = AtomicU64::new(0);
+    let count = DUMP_COUNT.load(Ordering::Relaxed);
+    if count >= 3 {
+        return;
+    }
+    let now = crate::arch::x86_64::monotonic_milliseconds();
+    let last = LAST_DUMP_MS.load(Ordering::Relaxed);
+    if last != 0 && now.saturating_sub(last) < 5_000 {
+        return;
+    }
+    LAST_DUMP_MS.store(now, Ordering::Relaxed);
+    DUMP_COUNT.store(count + 1, Ordering::Relaxed);
+    crate::println!(
+        "[stall] no runnable task: tasks={} current={} dump={}",
+        scheduler.processes.len(),
+        scheduler.current,
+        count + 1
+    );
+    // Kata futex hanya bisa dibaca setelah address space program ini aktif.
+    if let Some(first) = scheduler.processes.first() {
+        unsafe { first.image.memory.address_space.activate() };
+    }
+    for (index, process) in scheduler.processes.iter().enumerate() {
+        // Frame tersimpan di kernel stack/heap task, bukan di user memory.
+        let user_rip = if process.frame_pointer != 0 {
+            let frame = unsafe { &*(process.frame_pointer as *const InterruptFrame) };
+            if frame.stack_frame.code_segment & 3 == 3 {
+                frame.stack_frame.instruction_pointer
+            } else {
+                0
+            }
+        } else {
+            0
+        };
+        let (kind, argument) = match process.waiting_for {
+            Some(ProcessWait::Child(pid)) => ("child", pid),
+            Some(ProcessWait::Thread(tid)) => ("thread", tid),
+            Some(ProcessWait::PipeReadable(id)) => ("pipe-read", id),
+            Some(ProcessWait::PipeWritable(id)) => ("pipe-write", id),
+            Some(ProcessWait::FileLock) => ("file-lock", 0),
+            Some(ProcessWait::Futex { address, .. }) => ("futex", address),
+            Some(ProcessWait::PollWait) => ("poll", 0),
+            Some(ProcessWait::Sleep) => ("sleep", 0),
+            Some(ProcessWait::ConsoleInput(terminal)) => ("console", terminal as u64),
+            None => ("runnable", 0),
+        };
+        let futex_word = match process.waiting_for {
+            Some(ProcessWait::Futex { address, .. })
+                if paging::validate_user_range(address, core::mem::size_of::<u32>(), false)
+                    .is_ok() =>
+            {
+                unsafe { (address as *const u32).read_unaligned() }
+            }
+            _ => 0,
+        };
+        crate::println!(
+            "[stall] idx={} tid={} pid={} thread={} exited={} wait={} arg={:#x} word={:#x} deadline={:?} rip={:#x}",
+            index,
+            process.tid,
+            process.pid,
+            process.is_thread,
+            process.exit_status.is_some(),
+            kind,
+            argument,
+            futex_word,
+            process.wait_deadline,
+            user_rip
+        );
+    }
+    if let Some(first) = scheduler.processes.first() {
+        unsafe { first.image.memory.address_space.activate_kernel() };
     }
 }
 
